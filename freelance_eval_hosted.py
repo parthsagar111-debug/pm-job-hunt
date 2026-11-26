@@ -42,7 +42,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from core_eval_hosted import (
     _li_get_with_retry, _parse_li_cards, _LI_TPR, claude_structured, preflight_api_check,
     fetch_jd_guest_detail, jd_for_prompt, JobCollector, LI_LIMITER, LI_SWEEP_RATE,
-    LI_MAX_EXTRA_PAGES, LI_MIN_NEW_PER_PAGE, print_token_report,
+    LI_MAX_EXTRA_PAGES, LI_MIN_NEW_PER_PAGE, print_token_report, ClaudeEnumError,
 )
 from candidate_profile import load_candidate_profile
 from sheets_writer import (
@@ -108,9 +108,52 @@ def search(keyword: str, time_range: str = TIME_RANGE) -> tuple[list[dict], int,
     return hits, len(ids), pages
 
 
+# ─────────────────────────────────────────────
+# TITLE PRE-FILTER — free, before spending a LinkedIn request on the JD
+# ─────────────────────────────────────────────
+# The first live run (2026-11-26) found 790 postings and LinkedIn throttled it after
+# 358 JDs. Titles that Claude skipped on every test run — a specific tech stack,
+# subject teaching, language work, creative production, medicine/law/accounting,
+# internships — are dropped here instead: ~30% of the India sample. Never applied to
+# product / growth / ecommerce / marketing-manager / project titles, so
+# "Salesforce Product Manager" still reaches Claude.
+_TITLE_NO_FIT = re.compile(r"""
+   (?<!business\s)\bdevelop(er|ers)\b|\b(programmer|devops|sre|full[- ]?stack|front[- ]?end|back[- ]?end
+   |software\ engineer|data\ engineer|ml\ engineer|machine\ learning\ engineer|ai\ engineer
+   |qa\ engineer|test\ engineer|tester|testing)\b
+ | \b(sap|oracle|salesforce|servicenow|workday|dynamics\ 365|java|\.net|golang|react|angular
+   |node\.?js|php|android|ios)\b
+ | \b(teacher|tutor|faculty|lecturer|professor)\b
+ | \b(translat\w*|transcri\w*|interpret\w*|subtitl\w*|dubbing|voice[- ]?over)\b
+ | \b(video\ ?editor|videographer|photographer|motion\ graphic\w*|graphic\ designer|illustrator
+   |animator|content\ creator|ugc\ creator|influencer)\b
+ | \b(nurse|doctor|physician|cardiologist|dentist|pharmacist|psychologist|therapist|medical\ coder)\b
+ | \b(chartered\ accountant|accountant|lawyer|advocate|paralegal|company\ secretary)\b
+ | \b(intern|internship|werkstudent|working\ student|trainee|fresher)\b
+ | \b(chemistry|biology|physics|mathematics|maths)\b
+""", re.I | re.X)
+_TITLE_ALWAYS_SCORE = re.compile(
+    r"\bproduct\s+(manager|owner|lead|head|director|management)\b|\bgrowth\b|\be-?commerce\b"
+    r"|\bmarketing\s+(manager|lead|head|director)\b|\b(project|program|programme)\s+manager\b"
+    r"|\bfractional\b|\bcro\b|\bconversion\b|\bretention\b|\blifecycle\b", re.I)
+
+
+# Influencer work is a "no" (Parth, 2026-11-26) even under a marketing-manager title,
+# unless the title also carries ecommerce/growth/product scope.
+_INFLUENCER = re.compile(r"\binfluencer", re.I)
+_BROADER_SCOPE = re.compile(r"\be-?commerce\b|\bgrowth\b|\bproduct\b", re.I)
+
+
+def title_worth_reading(title: str) -> bool:
+    t = title or ""
+    if _INFLUENCER.search(t) and not _BROADER_SCOPE.search(t):
+        return False
+    return bool(_TITLE_ALWAYS_SCORE.search(t)) or not _TITLE_NO_FIT.search(t)
+
+
 def collect_jobs(seen: set[str]) -> list[dict]:
     collector = JobCollector(seen_urls=seen, max_per_company=MAX_PER_COMPANY,
-                             source="LinkedIn Freelance")
+                             title_ok=title_worth_reading, source="LinkedIn Freelance")
     for kw in KEYWORDS:
         hits, scanned, pages = search(kw)
         before = collector.counts["kept"]
@@ -275,6 +318,27 @@ def job_prompt(job: dict, jd: str) -> str:
             f"{jd_for_prompt(jd)}")
 
 
+# Descriptive enums that only feed display or a soft rule. An off-list value here
+# ("internship", "performance_based" in the first live run) is mapped to the neutral
+# default instead of failing the job. decision is NOT here: it must be valid.
+_SOFT_ENUM_DEFAULTS = {"engagement": "unclear", "pay_model": "not_stated",
+                       "eligible": "unclear", "category": "role"}
+
+
+def coerce_soft_enums(payload: dict) -> dict | None:
+    """Payload with off-list soft-enum values replaced, or None if a hard field
+    (decision, or anything required) is still invalid."""
+    props = FREELANCE_SCHEMA["properties"]
+    for field, default in _SOFT_ENUM_DEFAULTS.items():
+        if payload.get(field) not in props[field]["enum"]:
+            payload[field] = default
+    if payload.get("decision") not in props["decision"]["enum"]:
+        return None
+    if any(f not in payload for f in FREELANCE_SCHEMA["required"]):
+        return None
+    return payload
+
+
 def classify(job: dict, jd: str) -> dict | None:
     """The tool payload, or None after 3 failures (the job is then not written)."""
     last = ""
@@ -286,6 +350,12 @@ def classify(job: dict, jd: str) -> dict | None:
                 input_schema=FREELANCE_SCHEMA, max_tokens=400, temperature=0,
                 cached_prefix=cached_prefix())
             return payload
+        except ClaudeEnumError as e:
+            fixed = coerce_soft_enums(dict(e.payload))
+            if fixed is not None:
+                return fixed
+            last = f"{type(e).__name__}: {e}"
+            time.sleep(4 * (attempt + 1))
         except Exception as e:
             last = f"{type(e).__name__}: {e}"
             time.sleep(4 * (attempt + 1))

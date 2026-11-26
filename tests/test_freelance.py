@@ -272,3 +272,45 @@ def test_run_stops_after_repeated_classify_failures(monkeypatch, tmp_path):
     monkeypatch.setattr(fe.os.path, "dirname", lambda p: str(tmp_path))
     fe.main()
     assert calls["classify"] == fe.MAX_CLASSIFY_FAILS_IN_A_ROW
+
+
+# ── title pre-filter (first live run: 790 postings, throttled after 358 JDs)
+@pytest.mark.parametrize("title", [
+    "SAP FICA Consultant", "Java Developer | Remote | $25/hr", "Chemistry mentor tutor",
+    "Translation Validator | Bengali", "Freelance Video Editor & Motion Graphics Designer",
+    "Chartered Accountant (Remote)", "Social Media Marketing Intern", "Influencer Marketing Manager",
+    "Science Teacher", "Full Stack Engineer (Claude Code)-6 month contract",
+])
+def test_titles_never_worth_a_jd_fetch(title):
+    assert not fe.title_worth_reading(title)
+
+
+@pytest.mark.parametrize("title", [
+    "Business Developer Partner",                 # "developer" here is sales, let Claude judge
+    "Salesforce Product Manager", "Oracle R12 EBS Lead Product Manager (Financials)",
+    "Influencer Marketing & E-commerce Specialist", "Project Manager", "Fractional CMO",
+    "Personalized Internet Assessor - English speakers in India", "AI Data Annotator (Remote)",
+    "Google Workspace Consultant", "Head of Growth (Part-time)",
+])
+def test_titles_still_read(title):
+    assert fe.title_worth_reading(title)
+
+
+# ── off-list enum values from the first live run
+def test_soft_enums_are_coerced():
+    p = ev(engagement="internship", pay_model="performance_based")
+    assert fe.coerce_soft_enums(p)["engagement"] == "unclear"
+    assert p["pay_model"] == "not_stated"
+
+
+def test_invalid_decision_is_not_coerced():
+    assert fe.coerce_soft_enums(ev(decision="Strong Apply")) is None
+
+
+def test_classify_recovers_from_enum_error(monkeypatch):
+    def raise_enum(*a, **k):
+        raise core.ClaudeEnumError("bad", ev(engagement="internship"), "engagement")
+    monkeypatch.setattr(fe, "claude_structured", raise_enum)
+    monkeypatch.setattr(fe, "load_candidate_profile", lambda: "x")
+    out = fe.classify({"title": "t", "company": "c", "location": "l"}, "jd")
+    assert out["engagement"] == "unclear" and out["decision"] == "Maybe"

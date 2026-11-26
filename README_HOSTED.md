@@ -44,7 +44,11 @@ engagement. Plain full-time postings never reach Claude; they're logged to a
 **Apply · Maybe · Gigs · Skip** (Gigs = paid micro-task work such as AI rating,
 annotation, tutoring). Code forces Skip when a posting isn't open to India/Mumbai,
 requires a language other than English/Hindi, is commission-only, or asks for
-unpaid sample work. Runs once a day; ~20–30 min.
+unpaid sample work. Titles that never fit (a specific tech stack, subject teaching,
+language work, creative production, medicine/law/accounting, internships) are dropped
+before their JD is fetched, except product/growth/ecommerce/marketing-manager/project titles.
+Runs **twice a day** (07:00 and 19:00 IST): a 24h window finds ~550 postings to read, more
+than one throttled run gets through, and the second run skips everything already in the Sheet.
 
 ---
 
@@ -103,7 +107,7 @@ Body: {"ref": "master"}
 (To schedule a week run instead, the body would be `{"ref": "master", "inputs": {"time_range": "week"}}`.)
 Gulf: every few hours is plenty — far fewer PM roles than India.
 Global Visa: once a day (currently 03:00 IST). A run takes ~45-60 minutes and only ~10 roles a day state visa support.
-Freelance Eval: once a day (suggested 07:00 IST, clear of Global Visa).
+Freelance Eval: twice a day, 07:00 and 19:00 IST.
 
 ---
 
