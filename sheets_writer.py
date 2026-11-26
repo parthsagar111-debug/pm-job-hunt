@@ -446,6 +446,47 @@ def save_freelance_jobs(spreadsheet_id: str, jobs: list[dict],
     print("  Sheets: " + "  ".join(f"+{n} {t}" for t, n in counts.items()))
     return counts
 
+
+# FlexingIt feed (flexingit_hosted.py): a plain listing, no decision columns. Lives as
+# its own tab in the Freelance Eval sheet so it needs no new secret.
+TAB_FLEXINGIT     = "FlexingIt"
+HEADERS_FLEXINGIT = [
+    "Month", "Date Found", "Posted", "Apply By", "Title", "Client", "Category", "Function",
+    "Skills", "Location", "Capacity", "Duration", "Experience", "URL", "Description",
+]
+
+
+def save_flexingit_projects(spreadsheet_id: str, projects: list[dict]) -> int:
+    """Append projects not already on the FlexingIt tab. Returns rows written."""
+    client = _get_client()
+    sh     = _with_retry(client.open_by_key, spreadsheet_id)
+    seen   = _load_seen_urls(sh, tabs=(TAB_FLEXINGIT,))
+    now    = _now_ist()
+    rows   = []
+    for p in projects:
+        url = _clean_url(p.get("url", ""))
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        rows.append({
+            "Month": now.strftime("%Y-%m"), "Date Found": now.strftime("%Y-%m-%d %H:%M"),
+            "Posted": p.get("posted", ""), "Apply By": p.get("apply_by", ""),
+            "Title": p.get("title", ""), "Client": p.get("client", ""),
+            "Category": p.get("category", ""), "Function": p.get("function", ""),
+            "Skills": p.get("skills", ""), "Location": p.get("location", ""),
+            "Capacity": p.get("capacity", ""), "Duration": p.get("duration", ""),
+            "Experience": p.get("experience", ""), "URL": url,
+            "Description": _jd_for_row(p.get("description", "")),
+        })
+    ws = _ensure_tab(sh, TAB_FLEXINGIT, HEADERS_FLEXINGIT)
+    if rows:
+        _with_retry(ws.append_rows,
+                    _align_rows(rows, _live_headers(ws, HEADERS_FLEXINGIT), TAB_FLEXINGIT),
+                    value_input_option="USER_ENTERED")
+    _compact_rows(sh, [ws])
+    print(f"  Sheets: +{len(rows)} {TAB_FLEXINGIT}")
+    return len(rows)
+
 def save_eval_jobs(spreadsheet_id: str, jobs: list[dict]) -> tuple[int, int, int]:
     client = _get_client()
     sh     = _with_retry(client.open_by_key, spreadsheet_id)
