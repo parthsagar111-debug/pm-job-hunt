@@ -1,0 +1,36 @@
+name: FlexingIt — daily new consulting projects (no scoring)
+
+on:
+  workflow_dispatch:   # cron-job.org calls this once a day; no GitHub schedule
+    inputs:
+      lookback_days:
+        description: 'Days of sitemap updates to check. 3 covers a missed day; use 30 for a backfill.'
+        required: false
+        default: '3'
+
+jobs:
+  run:
+    # Pinned for the same reason as the other feeds: ubuntu-latest moved to 26.04 on
+    # 2026-11-01 and broke PM Eval without a commit.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20   # a day is ~10 requests; a 3-day window ~25
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Python dependencies
+        run: pip install -r requirements_hosted.txt
+
+      - name: Run FlexingIt scrape
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          # Writes to a "FlexingIt" tab of the Freelance Eval sheet.
+          FREELANCE_SPREADSHEET_ID:    ${{ secrets.FREELANCE_SPREADSHEET_ID }}
+          NTFY_TOPIC:                  ${{ secrets.NTFY_TOPIC }}
+          LOOKBACK_DAYS:               ${{ inputs.lookback_days || '3' }}
+          PYTHONUNBUFFERED:            '1'
+        run: python flexingit_hosted.py

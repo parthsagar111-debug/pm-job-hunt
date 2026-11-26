@@ -7,6 +7,7 @@
 | **Gulf PM Eval** | `gulf_eval_hosted.py` | PM jobs in UAE, Saudi Arabia, Qatar, Bahrain, Oman, Kuwait — LinkedIn, last 24h or last week | `GULF_SPREADSHEET_ID` |
 | **Global Visa PM** | `global_visa_hosted.py` | PM jobs in 12 countries whose JD offers visa sponsorship, plus UK/NL licensed-sponsor flags — LinkedIn, last 24h | `GLOBAL_VISA_SPREADSHEET_ID` |
 | **Freelance Eval** | `freelance_eval_hosted.py` | Freelance / part-time / contract roles of any kind in India — LinkedIn, 9 keyword searches, last 24h | `FREELANCE_SPREADSHEET_ID` |
+| **FlexingIt** | `flexingit_hosted.py` | New consulting projects on flexingit.com (sitemap → project pages), no scoring | `FREELANCE_SPREADSHEET_ID` ("FlexingIt" tab) |
 
 All three are triggered externally by cron-job.org calling GitHub's `workflow_dispatch`
 API (not GitHub's own built-in cron). PM Eval currently runs every 30 minutes.
@@ -107,7 +108,8 @@ Body: {"ref": "master"}
 (To schedule a week run instead, the body would be `{"ref": "master", "inputs": {"time_range": "week"}}`.)
 Gulf: every few hours is plenty — far fewer PM roles than India.
 Global Visa: once a day (currently 03:00 IST). A run takes ~45-60 minutes and only ~10 roles a day state visa support.
-Freelance Eval: twice a day, 07:00 and 19:00 IST.
+Freelance Eval: **disabled** on 2026-11-26 (low yield; LinkedIn throttling made runs ~100 min). Re-enable with `gh workflow enable freelance_eval.yml`.
+FlexingIt: once a day. `POST …/actions/workflows/flexingit.yml/dispatches`, body `{"ref": "master"}`. Reads flexingit.com's sitemap (~7 new projects/day) and each new project page, ~10 requests, about a minute. Writes Title, Client, Category, Function, Skills, Location, Capacity, Duration, Experience, Posted, Apply By, URL and Description to the FlexingIt tab; ntfy lists the new titles. No Claude call.
 
 ---
 
