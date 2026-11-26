@@ -100,10 +100,20 @@ def test_empty_page_is_unusable():
     assert fi.parse_project("", URL) is None
 
 
-def test_notify_text_truncates():
-    ps = [{"title": f"P{i}", "location": "Mumbai", "duration": "3 months"} for i in range(12)]
-    txt = fi.notify_text(ps, limit=10)
-    assert txt.count("•") == 10 and "2 more" in txt
+def test_notification_is_count_only(monkeypatch):
+    sent = []
+    class R:
+        def __init__(self, text): self.text = text
+    monkeypatch.setattr(fi, "_get", lambda url: R(SITEMAP) if url == fi.SITEMAP_URL else R(page()))
+    monkeypatch.setattr(fi, "DRY_RUN", False)
+    monkeypatch.setattr(fi, "SPREADSHEET_ID", "sheet")
+    monkeypatch.setattr(fi, "LOOKBACK_DAYS", 10_000)
+    monkeypatch.setattr(fi, "REQUEST_GAP_S", 0)
+    monkeypatch.setattr(fi, "load_seen_urls", lambda *a, **k: set())
+    monkeypatch.setattr(fi, "save_flexingit_projects", lambda sid, ps: len(ps))
+    monkeypatch.setattr(fi, "push", lambda title, msg, prio: sent.append((title, msg)))
+    fi.main()
+    assert sent == [("FlexingIt — run complete", "New projects: 3\nCheck your Google Sheet for details.")]
 
 
 def test_main_dry_run_end_to_end(monkeypatch, tmp_path):

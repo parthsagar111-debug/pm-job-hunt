@@ -13,7 +13,7 @@ Runs ONCE and exits. Triggered daily via workflow_dispatch from cron-job.org.
 
 Source:   https://www.flexingit.com/sitemap.xml → each new /project/ page
 Output:   "FlexingIt" tab of the Freelance Eval Google Sheet
-Notify:   ntfy push on the shared NTFY_TOPIC, listing the new titles
+Notify:   ntfy push on the shared NTFY_TOPIC with the count of new projects
 
 Required environment variables (GitHub Actions secrets):
   GOOGLE_SERVICE_ACCOUNT_JSON, FREELANCE_SPREADSHEET_ID, NTFY_TOPIC
@@ -166,13 +166,6 @@ def parse_project(page_html: str, url: str) -> dict | None:
 # ─────────────────────────────────────────────
 # MAIN
 # ─────────────────────────────────────────────
-def notify_text(projects: list[dict], limit: int = 10) -> str:
-    lines = [f"• {p['title']} — {p['location'] or '?'}, {p['duration'] or '?'}" for p in projects[:limit]]
-    if len(projects) > limit:
-        lines.append(f"… and {len(projects) - limit} more")
-    return "\n".join(lines)
-
-
 def main() -> None:
     since = (datetime.now(IST) - timedelta(days=LOOKBACK_DAYS)).strftime("%Y-%m-%d")
     print(f"\n{'='*60}\n  FLEXINGIT — projects updated since {since}"
@@ -218,8 +211,9 @@ def main() -> None:
         return
 
     n = save_flexingit_projects(SPREADSHEET_ID, projects) if projects else 0
-    if n:
-        push(f"{FEED_NAME} — {n} new project(s)", notify_text(projects), "default")
+    # Count only, like the other feeds (Parth, 2026-11-27: titles made the push too long).
+    push(f"{FEED_NAME} — run complete",
+         f"New projects: {n}\nCheck your Google Sheet for details.", "default")
     print(f"\n  Done. {n} new row(s) on the {TAB_FLEXINGIT} tab.")
     if failed and not projects and not closed:
         sys.exit(1)   # every page fetch failed: surface it as a red run

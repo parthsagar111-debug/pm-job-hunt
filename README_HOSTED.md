@@ -109,7 +109,7 @@ Body: {"ref": "master"}
 Gulf: every few hours is plenty — far fewer PM roles than India.
 Global Visa: once a day (currently 03:00 IST). A run takes ~45-60 minutes and only ~10 roles a day state visa support.
 Freelance Eval: **disabled** on 2026-11-26 (low yield; LinkedIn throttling made runs ~100 min). Re-enable with `gh workflow enable freelance_eval.yml`.
-FlexingIt: once a day. `POST …/actions/workflows/flexingit.yml/dispatches`, body `{"ref": "master"}`. Reads flexingit.com's sitemap (~7 new projects/day) and each new project page, ~10 requests, about a minute. Writes Title, Client, Category, Function, Skills, Location, Capacity, Duration, Experience, Posted, Apply By, URL and Description to the FlexingIt tab; ntfy lists the new titles. No Claude call.
+FlexingIt: once a day. `POST …/actions/workflows/flexingit.yml/dispatches`, body `{"ref": "master"}`. Reads flexingit.com's sitemap (~7 new projects/day) and each new project page, ~10 requests, about a minute. Writes Title, Client, Category, Function, Skills, Location, Capacity, Duration, Experience, Posted, Apply By, URL and Description to the FlexingIt tab; ntfy sends the count of new projects. No Claude call.
 
 ---
 
