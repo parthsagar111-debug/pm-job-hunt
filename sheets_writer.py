@@ -220,6 +220,68 @@ def load_seen_urls(spreadsheet_id: str, tabs: tuple = (TAB_APPLY, TAB_MAYBE, TAB
     return _load_seen_urls(sh, tabs=tabs)
 
 
+# Global visa feed: jobs a run found but couldn't read the JD for because LinkedIn
+# was refusing the runner. Before 2026-11-19 they were dropped on the floor — 1,164
+# of them across three runs on 16-19 Nov — and since each run only searches the last
+# 24h, the next run never saw most of them again. This tab is the hand-off: whatever
+# is here is fetched first on the next run, then the tab is rewritten with whatever
+# is still outstanding. It's a queue, not a record — rows come and go.
+TAB_PENDING     = "Pending JDs"
+HEADERS_PENDING = ["Deferred", "Attempts", "Title", "Company", "Location", "Posted", "URL"]
+
+
+def load_pending_jobs(spreadsheet_id: str) -> list[dict]:
+    """Job dicts from the Pending JDs tab ([] if the tab doesn't exist). Raises on a
+    Sheets failure so the caller can tell "empty queue" from "couldn't read it"."""
+    client = _get_client()
+    sh     = _with_retry(client.open_by_key, spreadsheet_id)
+    try:
+        ws = sh.worksheet(TAB_PENDING)
+    except gspread.WorksheetNotFound:
+        return []
+    jobs = []
+    for rec in _with_retry(ws.get_all_records):
+        url = _clean_url(str(rec.get("URL", "")))
+        m   = re.search(r"(\d{8,})", url)
+        if not m:
+            continue
+        try:
+            attempts = int(rec.get("Attempts") or 0)
+        except (TypeError, ValueError):
+            attempts = 0
+        jobs.append({
+            "source": "LinkedIn Global", "job_id": "li_" + m.group(1), "url": url,
+            "title": str(rec.get("Title", "")), "company": str(rec.get("Company", "")),
+            "location": str(rec.get("Location", "")), "posted": str(rec.get("Posted", "")),
+            "deferred": str(rec.get("Deferred", "")), "attempts": attempts,
+        })
+    return jobs
+
+
+def save_pending_jobs(spreadsheet_id: str, jobs: list[dict], replace: bool = True) -> int:
+    """Write the outstanding queue. replace=True rewrites the tab (the normal case: the
+    run loaded the old queue and `jobs` is everything still outstanding). replace=False
+    only appends — used when the load failed, so rows we never read aren't wiped."""
+    client = _get_client()
+    sh     = _with_retry(client.open_by_key, spreadsheet_id)
+    try:
+        ws = sh.worksheet(TAB_PENDING)
+    except gspread.WorksheetNotFound:
+        if not jobs:
+            return 0          # nothing queued and no tab: don't create an empty one
+        ws = _ensure_tab(sh, TAB_PENDING, HEADERS_PENDING)
+    rows = [[j.get("deferred", ""), j.get("attempts", 1), j.get("title", ""),
+             j.get("company", ""), j.get("location", ""), j.get("posted", ""),
+             _clean_url(j.get("url", ""))] for j in jobs]
+    if replace:
+        _with_retry(ws.clear)
+        _with_retry(ws.update, values=[HEADERS_PENDING] + rows, range_name="A1",
+                    value_input_option="RAW")
+    elif rows:
+        _with_retry(ws.append_rows, rows, value_input_option="RAW")
+    return len(rows)
+
+
 ROW_HEIGHT_PX = 21   # Sheets' default single-line row height
 
 def _compact_rows(sh: gspread.Spreadsheet, worksheets: list) -> None:
@@ -310,6 +372,79 @@ def save_visa_jobs(spreadsheet_id: str, jobs: list[dict],
 
     print(f"  Sheets: +{len(rows)} listing(s), +{len(no_rows)} no-sponsorship row(s)")
     return len(rows), len(no_rows)
+
+
+# Freelance feed (freelance_eval_hosted.py). Apply / Maybe / Skip like the PM feeds,
+# plus Gigs (paid micro-task work: rating, annotation, tutoring) and Not Freelance
+# (postings the job-type gate dropped as plain full-time, logged without a JD so the
+# gate can be audited and the same posting isn't fetched again).
+TAB_GIGS          = "Gigs"
+TAB_NOT_FREELANCE = "Not Freelance"
+FREELANCE_TABS    = (TAB_APPLY, TAB_MAYBE, TAB_GIGS, TAB_SKIP, TAB_NOT_FREELANCE)
+HEADERS_FREELANCE = [
+    "Month", "Date Found", "Title", "Company", "Location", "Decision", "Fit",
+    "Reason", "Gap", "Eligible", "Pay", "Engagement", "Employment type",
+    "Search", "Posted", "URL", "JD",
+]
+HEADERS_NOT_FREELANCE = [
+    "Month", "Date Found", "Title", "Company", "Location", "Employment type",
+    "Search", "Posted", "URL",
+]
+
+
+def save_freelance_jobs(spreadsheet_id: str, jobs: list[dict],
+                        not_freelance: list[dict] | None = None) -> dict[str, int]:
+    """Write classified jobs to the tab named by job["tab"] (Apply/Maybe/Gigs/Skip),
+    and the gate's rejects to Not Freelance. Returns rows written per tab."""
+    client = _get_client()
+    sh     = _with_retry(client.open_by_key, spreadsheet_id)
+    seen   = _load_seen_urls(sh, tabs=FREELANCE_TABS)
+
+    now       = _now_ist()
+    month_str = now.strftime("%Y-%m")
+    date_str  = now.strftime("%Y-%m-%d %H:%M")
+
+    by_tab: dict[str, list[dict]] = {t: [] for t in FREELANCE_TABS}
+    for job in jobs + (not_freelance or []):
+        url = _clean_url(job.get("url", ""))
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        tab = job.get("tab", TAB_NOT_FREELANCE)
+        row = {
+            "Month": month_str, "Date Found": date_str,
+            "Title": job.get("title", ""), "Company": job.get("company", ""),
+            "Location": job.get("location", ""),
+            "Employment type": job.get("employment_type", ""),
+            "Search": job.get("searched", ""), "Posted": job.get("posted", ""),
+            "URL": url,
+        }
+        if tab != TAB_NOT_FREELANCE:
+            ev = job.get("evaluation", {})
+            row.update({
+                "Decision": ev.get("decision", ""), "Fit": ev.get("fit_score", ""),
+                "Reason": ev.get("reason", ""), "Gap": ev.get("gap", ""),
+                "Eligible": ev.get("eligible_display", ""), "Pay": ev.get("pay_display", ""),
+                "Engagement": ev.get("engagement_display", ""),
+                "JD": _jd_for_row(job.get("jd", "")),
+            })
+        by_tab[tab].append(row)
+
+    touched = []
+    for tab, rows in by_tab.items():
+        headers = HEADERS_NOT_FREELANCE if tab == TAB_NOT_FREELANCE else HEADERS_FREELANCE
+        if not rows and tab == TAB_NOT_FREELANCE:
+            continue            # don't create the audit tab until there's something in it
+        ws = _ensure_tab(sh, tab, headers)
+        touched.append(ws)
+        if rows:
+            _with_retry(ws.append_rows, _align_rows(rows, _live_headers(ws, headers), tab),
+                        value_input_option="USER_ENTERED")
+    _compact_rows(sh, touched)
+
+    counts = {t: len(r) for t, r in by_tab.items()}
+    print("  Sheets: " + "  ".join(f"+{n} {t}" for t, n in counts.items()))
+    return counts
 
 def save_eval_jobs(spreadsheet_id: str, jobs: list[dict]) -> tuple[int, int, int]:
     client = _get_client()

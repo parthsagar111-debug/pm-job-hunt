@@ -6,6 +6,7 @@
 | **PM Eval — India Jobs** | `pm_eval_hosted.py` | India PM jobs — LinkedIn + Naukri + Hirist + IIMJobs, last 24h | `PM_EVAL_SPREADSHEET_ID` |
 | **Gulf PM Eval** | `gulf_eval_hosted.py` | PM jobs in UAE, Saudi Arabia, Qatar, Bahrain, Oman, Kuwait — LinkedIn, last 24h or last week | `GULF_SPREADSHEET_ID` |
 | **Global Visa PM** | `global_visa_hosted.py` | PM jobs in 12 countries whose JD offers visa sponsorship, plus UK/NL licensed-sponsor flags — LinkedIn, last 24h | `GLOBAL_VISA_SPREADSHEET_ID` |
+| **Freelance Eval** | `freelance_eval_hosted.py` | Freelance / part-time / contract roles of any kind in India — LinkedIn, 9 keyword searches, last 24h | `FREELANCE_SPREADSHEET_ID` |
 
 All three are triggered externally by cron-job.org calling GitHub's `workflow_dispatch`
 API (not GitHub's own built-in cron). PM Eval currently runs every 30 minutes.
@@ -32,6 +33,22 @@ job into Listings. UK/NL jobs whose JD never mentions visas appear as `NOT STATE
 with the licence recorded.
 
 A 24h sweep takes ~40 min: ~1,700 LinkedIn requests at the ~1 req/s ceiling.
+
+**Freelance Eval** is not limited to PM: it is open to any role and judges
+transferable fit against the same `CANDIDATE_PROFILE`. LinkedIn's guest search
+ignores the job-type filter (`f_JT`), so every posting's JD is read and its
+**Employment type** checked: Contract / Part-time / Temporary / Other pass, and
+a Full-time posting passes only if its title or JD describes a freelance or contract
+engagement. Plain full-time postings never reach Claude; they're logged to a
+**Not Freelance** tab (no JD) for auditing and dedup. Claude's output then goes to
+**Apply · Maybe · Gigs · Skip** (Gigs = paid micro-task work such as AI rating,
+annotation, tutoring). Code forces Skip when a posting isn't open to India/Mumbai,
+requires a language other than English/Hindi, is commission-only, or asks for
+unpaid sample work. Titles that never fit (a specific tech stack, subject teaching,
+language work, creative production, medicine/law/accounting, internships) are dropped
+before their JD is fetched, except product/growth/ecommerce/marketing-manager/project titles.
+Runs **twice a day** (07:00 and 19:00 IST): a 24h window finds ~550 postings to read, more
+than one throttled run gets through, and the second run skips everything already in the Sheet.
 
 ---
 
@@ -66,6 +83,7 @@ Repo → **Settings → Secrets and variables → Actions → New repository sec
 | `PM_EVAL_SPREADSHEET_ID`      | Sheet ID for "PM Job Eval"                  |
 | `GULF_SPREADSHEET_ID`         | Sheet ID for "Gulf PM Eval"                 |
 | `GLOBAL_VISA_SPREADSHEET_ID`  | Sheet ID for "Global Visa PM"               |
+| `FREELANCE_SPREADSHEET_ID`    | Sheet ID for "Freelance Eval"               |
 | `NTFY_TOPIC`                  | Your ntfy topic name (e.g. `parth-pm-jobs`) |
 
 ---
@@ -83,11 +101,13 @@ Same headers as the PM Eval job (including the GitHub token), only the workflow 
 ```
 POST https://api.github.com/repos/parthsagar111-debug/pm-job-hunt/actions/workflows/gulf_eval.yml/dispatches
 POST https://api.github.com/repos/parthsagar111-debug/pm-job-hunt/actions/workflows/global_visa.yml/dispatches
+POST https://api.github.com/repos/parthsagar111-debug/pm-job-hunt/actions/workflows/freelance_eval.yml/dispatches
 Body: {"ref": "master"}
 ```
 (To schedule a week run instead, the body would be `{"ref": "master", "inputs": {"time_range": "week"}}`.)
 Gulf: every few hours is plenty — far fewer PM roles than India.
 Global Visa: once a day (currently 03:00 IST). A run takes ~45-60 minutes and only ~10 roles a day state visa support.
+Freelance Eval: twice a day, 07:00 and 19:00 IST.
 
 ---
 
