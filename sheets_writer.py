@@ -373,6 +373,79 @@ def save_visa_jobs(spreadsheet_id: str, jobs: list[dict],
     print(f"  Sheets: +{len(rows)} listing(s), +{len(no_rows)} no-sponsorship row(s)")
     return len(rows), len(no_rows)
 
+
+# Freelance feed (freelance_eval_hosted.py). Apply / Maybe / Skip like the PM feeds,
+# plus Gigs (paid micro-task work: rating, annotation, tutoring) and Not Freelance
+# (postings the job-type gate dropped as plain full-time, logged without a JD so the
+# gate can be audited and the same posting isn't fetched again).
+TAB_GIGS          = "Gigs"
+TAB_NOT_FREELANCE = "Not Freelance"
+FREELANCE_TABS    = (TAB_APPLY, TAB_MAYBE, TAB_GIGS, TAB_SKIP, TAB_NOT_FREELANCE)
+HEADERS_FREELANCE = [
+    "Month", "Date Found", "Title", "Company", "Location", "Decision", "Fit",
+    "Reason", "Gap", "Eligible", "Pay", "Engagement", "Employment type",
+    "Search", "Posted", "URL", "JD",
+]
+HEADERS_NOT_FREELANCE = [
+    "Month", "Date Found", "Title", "Company", "Location", "Employment type",
+    "Search", "Posted", "URL",
+]
+
+
+def save_freelance_jobs(spreadsheet_id: str, jobs: list[dict],
+                        not_freelance: list[dict] | None = None) -> dict[str, int]:
+    """Write classified jobs to the tab named by job["tab"] (Apply/Maybe/Gigs/Skip),
+    and the gate's rejects to Not Freelance. Returns rows written per tab."""
+    client = _get_client()
+    sh     = _with_retry(client.open_by_key, spreadsheet_id)
+    seen   = _load_seen_urls(sh, tabs=FREELANCE_TABS)
+
+    now       = _now_ist()
+    month_str = now.strftime("%Y-%m")
+    date_str  = now.strftime("%Y-%m-%d %H:%M")
+
+    by_tab: dict[str, list[dict]] = {t: [] for t in FREELANCE_TABS}
+    for job in jobs + (not_freelance or []):
+        url = _clean_url(job.get("url", ""))
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        tab = job.get("tab", TAB_NOT_FREELANCE)
+        row = {
+            "Month": month_str, "Date Found": date_str,
+            "Title": job.get("title", ""), "Company": job.get("company", ""),
+            "Location": job.get("location", ""),
+            "Employment type": job.get("employment_type", ""),
+            "Search": job.get("searched", ""), "Posted": job.get("posted", ""),
+            "URL": url,
+        }
+        if tab != TAB_NOT_FREELANCE:
+            ev = job.get("evaluation", {})
+            row.update({
+                "Decision": ev.get("decision", ""), "Fit": ev.get("fit_score", ""),
+                "Reason": ev.get("reason", ""), "Gap": ev.get("gap", ""),
+                "Eligible": ev.get("eligible_display", ""), "Pay": ev.get("pay_display", ""),
+                "Engagement": ev.get("engagement_display", ""),
+                "JD": _jd_for_row(job.get("jd", "")),
+            })
+        by_tab[tab].append(row)
+
+    touched = []
+    for tab, rows in by_tab.items():
+        headers = HEADERS_NOT_FREELANCE if tab == TAB_NOT_FREELANCE else HEADERS_FREELANCE
+        if not rows and tab == TAB_NOT_FREELANCE:
+            continue            # don't create the audit tab until there's something in it
+        ws = _ensure_tab(sh, tab, headers)
+        touched.append(ws)
+        if rows:
+            _with_retry(ws.append_rows, _align_rows(rows, _live_headers(ws, headers), tab),
+                        value_input_option="USER_ENTERED")
+    _compact_rows(sh, touched)
+
+    counts = {t: len(r) for t, r in by_tab.items()}
+    print("  Sheets: " + "  ".join(f"+{n} {t}" for t, n in counts.items()))
+    return counts
+
 def save_eval_jobs(spreadsheet_id: str, jobs: list[dict]) -> tuple[int, int, int]:
     client = _get_client()
     sh     = _with_retry(client.open_by_key, spreadsheet_id)

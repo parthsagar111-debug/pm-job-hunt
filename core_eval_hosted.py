@@ -282,8 +282,13 @@ def _li_get_with_retry(url: str):   # -> curl_cffi/requests Response | None
         print(f"  [LinkedIn] {LI_LIMITER.block_reason()}. Stopping LinkedIn requests.")
     return None
 
-def _parse_li_cards(html: str) -> tuple[list[dict], set[str]]:
-    """Returns (PM-role jobs on the page, every job id on the page — PM or not)."""
+def _parse_li_cards(html: str, title_ok: Callable[[str], bool] | None = None,
+                   ) -> tuple[list[dict], set[str]]:
+    """Returns (jobs on the page passing title_ok, every job id on the page).
+
+    title_ok defaults to is_pm_role, which every PM feed relies on. The freelance
+    feed passes `lambda t: True`: it is open to any role and filters later."""
+    title_ok = title_ok or is_pm_role
     soup = BeautifulSoup(html, "html.parser")
     hits, page_ids = [], set()
     for card in soup.find_all("div", class_="base-card", limit=200):
@@ -293,7 +298,7 @@ def _parse_li_cards(html: str) -> tuple[list[dict], set[str]]:
             num_id   = id_match.group(1) if id_match else raw_url.split("/")[-1]
             page_ids.add(num_id)
             title    = card.find("h3", class_="base-search-card__title").get_text(strip=True)
-            if not is_pm_role(title): continue
+            if not title_ok(title): continue
             company  = card.find("h4", class_="base-search-card__subtitle").get_text(strip=True)
             location = card.find("span", class_="job-search-card__location").get_text(strip=True)
             time_tag = card.find("time")
@@ -1164,16 +1169,38 @@ def fetch_jd_guest(job_id_or_url: str) -> str:
     Accepts a job dict's "li_<id>" job_id, a bare numeric id, or a /jobs/view/ URL.
     Returns "" on any failure; the caller decides what to do about it.
     """
+    return fetch_jd_guest_detail(job_id_or_url)[0]
+
+
+def parse_li_criteria(soup: BeautifulSoup) -> dict[str, str]:
+    """The job-criteria block under a guest JD: {"Seniority level": ..., "Employment
+    type": ..., "Job function": ..., "Industries": ...}. {} when the page has none."""
+    out = {}
+    for li in soup.select("li.description__job-criteria-item"):
+        h, v = li.find("h3"), li.find("span")
+        if h and v:
+            out[h.get_text(strip=True)] = v.get_text(strip=True)
+    return out
+
+
+def fetch_jd_guest_detail(job_id_or_url: str) -> tuple[str, dict[str, str]]:
+    """Same request as fetch_jd_guest, also returning the criteria block.
+
+    The freelance feed needs "Employment type" because LinkedIn's guest search
+    ignores the f_JT job-type filter: measured 2026-11-26, f_JT=C and f_JT=P both
+    returned only Full-time postings. The type has to be read per posting.
+    Returns ("", {}) on any failure.
+    """
     m = re.search(r"(\d{8,})", job_id_or_url or "")
     if not m:
-        return ""
+        return "", {}
     r = _li_get_with_retry(
         f"https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{m.group(1)}")
     if r is None:
-        return ""
-    el = BeautifulSoup(r.text, "html.parser").select_one(
-        "div.show-more-less-html__markup, div.description__text")
-    return el.get_text("\n", strip=True) if el else ""
+        return "", {}
+    soup = BeautifulSoup(r.text, "html.parser")
+    el = soup.select_one("div.show-more-less-html__markup, div.description__text")
+    return (el.get_text("\n", strip=True) if el else ""), parse_li_criteria(soup)
 
 
 # IIMJobs and Hirist are one platform (Info Edge) behind one backend. Their job

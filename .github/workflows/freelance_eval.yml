@@ -1,0 +1,43 @@
+name: Freelance Eval — India freelance / part-time / contract roles
+
+on:
+  workflow_dispatch:   # cron-job.org calls this once a day; no GitHub schedule
+    inputs:
+      time_range:
+        description: 'How far back to scrape. 24h suits the daily cron; week is a manual backfill.'
+        required: false
+        default: '24h'
+        type: choice
+        options:
+          - 24h
+          - week
+
+jobs:
+  run:
+    # Pinned for the same reason as the other feeds: ubuntu-latest moved to 26.04 on
+    # 2026-11-01 and broke PM Eval without a commit.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120   # the script stops itself at 100 min and saves what it has
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Python dependencies
+        run: pip install -r requirements_hosted.txt
+
+      # No Chrome step: LinkedIn search and JDs both come from the guest endpoints.
+
+      - name: Run Freelance Eval
+        env:
+          ANTHROPIC_API_KEY:           ${{ secrets.ANTHROPIC_API_KEY }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          CANDIDATE_PROFILE:           ${{ secrets.CANDIDATE_PROFILE }}
+          FREELANCE_SPREADSHEET_ID:    ${{ secrets.FREELANCE_SPREADSHEET_ID }}
+          NTFY_TOPIC:                  ${{ secrets.NTFY_TOPIC }}
+          TIME_RANGE:                  ${{ inputs.time_range || '24h' }}
+          PYTHONUNBUFFERED:            '1'
+        run: python freelance_eval_hosted.py

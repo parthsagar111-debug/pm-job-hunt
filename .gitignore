@@ -3,3 +3,4 @@ __pycache__/
 *_debug.html
 service_account.json
 config.py
+freelance_dry_run.json
