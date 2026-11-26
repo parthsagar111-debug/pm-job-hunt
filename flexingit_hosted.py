@@ -119,7 +119,9 @@ def parse_project(page_html: str, url: str) -> dict | None:
     if "project is closed" in text:
         return None
 
-    title = (jp.get("title") or "").strip()
+    # FlexingIt HTML-escapes the JSON-LD title ("Supply Chain Excellence &amp; …"),
+    # which landed in the Sheet verbatim on the first run (2026-11-27).
+    title = html.unescape(html.unescape(jp.get("title") or "")).strip()
     if not title and soup.title:
         title = soup.title.get_text(strip=True).replace(" | Flexing It®", "").strip()
     if not title:

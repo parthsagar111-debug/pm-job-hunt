@@ -134,3 +134,8 @@ def test_workflow():
     step = next(s for s in d["jobs"]["run"]["steps"] if s.get("run") == "python flexingit_hosted.py")
     assert set(step["env"]) >= {"GOOGLE_SERVICE_ACCOUNT_JSON", "FREELANCE_SPREADSHEET_ID", "NTFY_TOPIC"}
     assert "ANTHROPIC_API_KEY" not in step["env"]          # no scoring
+
+
+def test_escaped_title_is_unescaped():
+    escaped = page().replace(json.dumps(LD["title"]), json.dumps("Supply Chain Excellence &amp; Improvement Lead"))
+    assert fi.parse_project(escaped, URL)["title"] == "Supply Chain Excellence & Improvement Lead"
