@@ -11,6 +11,11 @@ on:
         options:
           - 24h
           - week
+      pending_only:
+        description: 'Skip the search and only work the Pending JDs queue (manual catch-up).'
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   run:
@@ -43,5 +48,7 @@ jobs:
           # scheduled runs get. 24h matches a twice-daily cadence: a week window
           # re-scrapes the same seven days on every run and dedup discards it.
           TIME_RANGE:                  ${{ inputs.time_range || '24h' }}
+          # Absent on the scheduled runs (cron-job.org sends no inputs), so they search as usual.
+          PENDING_ONLY:                ${{ inputs.pending_only && 'true' || '' }}
           PYTHONUNBUFFERED:            '1'
         run: python global_visa_hosted.py
