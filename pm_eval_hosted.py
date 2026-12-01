@@ -105,6 +105,17 @@ def _print_jd_quality_summary(jobs: list) -> None:
 # ─────────────────────────────────────────────
 # MAIN — single 24h run, then exit
 # ─────────────────────────────────────────────
+# Evaluation gets its own LinkedIn backoff allowance instead of inheriting what the
+# search left. Every LinkedIn job's JD is fetched from LinkedIn during evaluation, and
+# on a throttled runner that's where the time goes: the 1 Dec 09:35 24h run searched
+# in 6 min with 5 refusals, then hit the shared 30 min budget at job 62 of 153 and
+# skipped 44 LinkedIn jobs. It had read ~2 LinkedIn JDs per minute of backoff, so the
+# rest needed ~20 min more. 60 min covers a throttled 24h run (~100 LinkedIn jobs)
+# with room to spare. A real block is still caught by the give-up streak, which a new
+# phase does not reset. Global Visa got the same split on 2026-11-19 (PR #3).
+LI_EVAL_BACKOFF_BUDGET_S = 60 * 60
+
+
 def main() -> None:
     # Resolved before the banner so the banner can state what will ACTUALLY be
     # scraped, and before the profile load, the API preflight and the dedup read so
@@ -204,6 +215,7 @@ def main() -> None:
         run_summary("PM Eval", 0, 0, 0)
         return
 
+    LI_LIMITER.start_phase(LI_EVAL_BACKOFF_BUDGET_S, "evaluation phase")
     evaluated_jobs, aborted = evaluate_batch(all_jobs, decider=decide)
 
     if not evaluated_jobs:

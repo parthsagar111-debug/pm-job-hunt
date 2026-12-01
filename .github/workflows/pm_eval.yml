@@ -24,7 +24,11 @@ jobs:
     # apt-key, which 26.04 no longer ships. A moving label means an image migration can
     # break a working feed without a commit. Revisit before 24.04 leaves support.
     runs-on: ubuntu-24.04
-    timeout-minutes: 120   # 45 fits a 24h run; a 7-day backfill needs the headroom
+    # 45 fits a 24h run; a 7-day backfill needs the headroom. Raised from 120 when the
+    # evaluation phase got its own 60 min LinkedIn backoff budget (on top of the search's
+    # 30): the Sheet is written only after evaluation, so a job killed by this timeout
+    # saves nothing at all.
+    timeout-minutes: 180
 
     steps:
       - name: Checkout repo
