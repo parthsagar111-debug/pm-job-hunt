@@ -285,3 +285,65 @@ def test_pm_eval_exempts_wellfound_from_the_daily_filter():
                         "pm_eval_hosted.py")
     body = io.open(path, encoding="utf-8").read()
     assert 'name not in ("LinkedIn", "Wellfound")' in body
+
+
+# ── listings stopped carrying the JD (2026-12-01): read it from the job page ──
+
+class _PageResp:
+    def __init__(self, status, text):
+        self.status_code, self.text = status, text
+
+
+def _job_page(description=None, extra_ld=()):
+    blocks = list(extra_ld)
+    if description is not None:
+        blocks.append({"@context": "https://schema.org", "@type": "JobPosting",
+                       "title": "Product Manager", "description": description})
+    scripts = "".join(f'<script type="application/ld+json">{json.dumps(b)}</script>'
+                      for b in blocks)
+    return f"<html><head><title>PM at X | Wellfound</title>{scripts}</head><body>x</body></html>"
+
+
+_JD_HTML = "<p><strong>About the role</strong></p><ul><li>Own the roadmap.</li></ul>" + "<p>Ship it.</p>" * 40
+
+
+def test_a_listing_without_a_jd_falls_back_to_the_job_page(one_page, monkeypatch):
+    one_page(page([listing("1", "Product Manager", ["Mumbai"], desc=None)]))
+    job = core.fetch_wellfound()[0]
+    assert job["jd_inline"] == ""
+
+    asked = []
+    def fake(url, **kw):
+        asked.append(url)
+        return _PageResp(200, _job_page(_JD_HTML))
+    monkeypatch.setattr(core, "_LI_GET", fake)
+    monkeypatch.setattr(core, "_li_get_with_retry",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("not via LinkedIn")))
+
+    jd = core.fetch_jd_text(job)
+    assert asked == [job["url"]]
+    assert "About the role" in jd and "Own the roadmap." in jd
+    assert "<p>" not in jd                          # HTML stripped
+    assert len(jd) > core.MIN_JD_CHARS and not core.is_garbage_jd(jd)
+
+
+def test_job_page_jd_skips_non_jobposting_ld_json():
+    page_html = _job_page(_JD_HTML, extra_ld=[{"@type": "Organization", "description": "We are X"}])
+    core_get = core._LI_GET
+    try:
+        core._LI_GET = lambda url, **kw: _PageResp(200, page_html)
+        jd = core.fetch_jd_wellfound("https://wellfound.com/jobs/1-pm")
+    finally:
+        core._LI_GET = core_get
+    assert "Own the roadmap." in jd and "We are X" not in jd
+
+
+@pytest.mark.parametrize("resp,why", [
+    (_PageResp(404, "<title>404: Page not found</title>"), "HTTP 404"),
+    (_PageResp(200, _job_page(None)), "no JobPosting description"),
+    (_PageResp(200, _job_page("")), "no JobPosting description"),
+])
+def test_job_page_failures_return_empty_and_say_why(resp, why, monkeypatch, capsys):
+    monkeypatch.setattr(core, "_LI_GET", lambda url, **kw: resp)
+    assert core.fetch_jd_wellfound("https://wellfound.com/jobs/1-pm") == ""
+    assert why in capsys.readouterr().out
