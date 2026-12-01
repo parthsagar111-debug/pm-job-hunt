@@ -836,8 +836,9 @@ def fetch_linkedin_multi(keyword: str = SEARCH_KEYWORD, time_range: str = "24h",
 # backlog plus a trickle rather than a daily source — see WELLFOUND_MAX_AGE_DAYS.
 #
 # Two things make it the best-behaved source here:
-#   - The JD arrives inline with the listing, so there is no per-job fetch at all and
-#     nothing for a rate limiter to throttle. Nine HTTP requests cover the whole run.
+#   - The JD used to arrive inline with the listing. Since ~late Nov 2026 it doesn't,
+#     and fetch_jd_wellfound reads it from each new job's page instead — still nothing
+#     for LinkedIn's limiter to throttle.
 #   - yearsExperienceMin/Max come through as numbers on roughly 60% of listings, which
 #     is the field the classifier struggles hardest to read out of prose.
 #
@@ -996,6 +997,45 @@ def fetch_wellfound(keyword: str = SEARCH_KEYWORD, time_range: str = "24h") -> l
 
     print(f"  [Wellfound] {len(hits)} listing(s) across {pages_read} page(s)")
     return hits
+
+
+def fetch_jd_wellfound(url: str) -> str:
+    """JD text for a Wellfound job, from the JobPosting JSON-LD on its own page.
+
+    The city pages stopped carrying `description` on their listing nodes: on 1 Dec
+    2026 none of 86 listings across india/bangalore/mumbai had it, and 15 of the 19
+    Wellfound jobs that day's PM Eval run evaluated were filed UNVERIFIED for want of
+    a JD. The job pages still publish the full text as schema.org JobPosting for
+    search engines (3,114 and 7,229 chars on the two checked), and they no longer
+    ship __NEXT_DATA__, so JSON-LD is the one structured place left to read.
+
+    One request per NEW Wellfound job (dedup runs before evaluation) and none of it
+    through LinkedIn's limiter. Returns "" on any failure, saying why.
+    """
+    import json
+    try:
+        r = _LI_GET(url, timeout=25)
+    except Exception as e:
+        print(f"  ⚠️  JD fetch (Wellfound): {type(e).__name__}: {e} for {url}")
+        return ""
+    if r.status_code != 200:
+        print(f"  ⚠️  JD fetch (Wellfound): HTTP {r.status_code} for {url}"
+              + (" — listing pulled" if r.status_code == 404 else ""))
+        return ""
+    soup = BeautifulSoup(r.text, "html.parser")
+    for tag in soup.find_all("script", type="application/ld+json"):
+        try:
+            data = json.loads(tag.string or "")
+        except ValueError:
+            continue
+        for item in (data if isinstance(data, list) else [data]):
+            if isinstance(item, dict) and item.get("@type") == "JobPosting":
+                desc = item.get("description") or ""
+                text = BeautifulSoup(desc, "html.parser").get_text("\n", strip=True)
+                if text:
+                    return text
+    print(f"  ⚠️  JD fetch (Wellfound): no JobPosting description on {url}")
+    return ""
 
 
 def _wellfound_experience(j: dict) -> str:
@@ -1317,8 +1357,9 @@ def fetch_jd_text(job: dict) -> str:
             return jd
 
         elif source == "Wellfound":
-            # The JD came down with the listing — no second request to make.
-            return job.get("jd_inline", "")
+            # Listings used to carry the JD inline; since ~late Nov 2026 they don't, so
+            # fall back to the job's own page. Keep the inline path in case it returns.
+            return job.get("jd_inline", "") or fetch_jd_wellfound(url)
 
         elif source in ("Hirist/IIMJobs", "IIMJobs"):
             return fetch_jd_infoedge(job)
