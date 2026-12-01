@@ -33,6 +33,7 @@ from core_eval_hosted import (
     fetch_linkedin, evaluate_batch, JobCollector, LI_LIMITER, LI_SWEEP_RATE,
     print_token_report,
     GULF_FEATURE_NOTE, preflight_api_check,
+    batch_stop_note, batch_stop_label,
 )
 from candidate_profile import load_candidate_profile
 from decision_rules import decide
@@ -265,7 +266,11 @@ def main() -> None:
                                              region_note=GULF_FEATURE_NOTE)
 
     if not evaluated_jobs:
-        print("\n  No jobs were successfully evaluated this run (API failures only).")
+        print("\n  No jobs were successfully evaluated this run — " + (
+            f"LinkedIn blocked this runner ({LI_LIMITER.block_reason()}) and every job left "
+            f"was a LinkedIn one." if aborted == "linkedin" else
+            "the Claude API kept failing." if aborted == "api" else
+            "the Claude API failed on every job."))
         run_summary("Gulf PM Eval — FAILED", 0, 0, 0)
         sys.exit(1)
 
@@ -275,7 +280,7 @@ def main() -> None:
 
     n_apply, n_maybe, n_skip = save_eval_jobs(SPREADSHEET_ID, evaluated_jobs)
 
-    label = "Gulf PM Eval — partial (API errors)" if aborted else "Gulf PM Eval"
+    label = batch_stop_label("Gulf PM Eval", aborted)
     run_summary(label, n_apply, n_maybe, n_skip)
 
     print(f"\n{'='*55}")
@@ -283,7 +288,7 @@ def main() -> None:
     print(f"  Rate: {LI_LIMITER.summary()}")
     print_token_report(len(evaluated_jobs))
     if aborted:
-        print("  NOTE: run was aborted early due to repeated API errors — some jobs untouched, will retry next run.")
+        print(f"  NOTE: {batch_stop_note(aborted)}")
     print(f"{'='*55}\n")
 
     if aborted:

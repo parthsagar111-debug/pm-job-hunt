@@ -2056,7 +2056,15 @@ CONSECUTIVE_ERROR_LIMIT = 3  # abort early if the API is clearly down (bad key, 
 def evaluate_batch(jobs: list[dict], prompt_template: str | None = None,
                    decider=None, region_note: str = "") -> tuple[list[dict], bool]:
     """
-    Returns (evaluated_jobs, aborted).
+    Returns (evaluated_jobs, stop_reason). stop_reason is "" for a full batch,
+    "linkedin" if LinkedIn jobs were skipped because LinkedIn is blocking the runner,
+    or "api" if the batch was cut short by repeated evaluation failures. It's falsy
+    only for a full batch, so `if aborted:` callers keep working.
+
+    A LinkedIn block only skips LinkedIn jobs. Until 2026-12-01 it stopped the whole
+    batch: that day's backfill collected 489 jobs and evaluated none, including 100
+    from Naukri, Hirist, IIMJobs and Wellfound whose JDs never touch LinkedIn.
+
     evaluated_jobs only contains jobs that got a real decision — jobs whose API
     call failed (decision == "Error") are left out so they aren't written to the
     Sheet and aren't marked as seen; they'll simply be re-fetched and retried next
@@ -2069,11 +2077,15 @@ def evaluate_batch(jobs: list[dict], prompt_template: str | None = None,
     total = len(jobs)
     ok_jobs = []
     consecutive_errors = 0
+    li_skipped = 0
     for i, job in enumerate(jobs, 1):
-        if LI_LIMITER.is_blocked():
-            print(f"  ⚠️  LinkedIn is refusing this runner — stopping after {i-1} of "
-                  f"{total} job(s). The rest will be retried on a later run.")
-            return ok_jobs, True
+        if LI_LIMITER.is_blocked() and job.get("source", "").startswith("LinkedIn"):
+            if not li_skipped:
+                print(f"  ⚠️  LinkedIn is blocking this runner ({LI_LIMITER.block_reason()}) — "
+                      f"skipping LinkedIn jobs from {i} of {total}; other sources continue. "
+                      f"Skipped jobs aren't saved, so a later run picks them up again.")
+            li_skipped += 1
+            continue
 
         title   = job.get("title", "")
         company = job.get("company", "")
@@ -2105,10 +2117,32 @@ def evaluate_batch(jobs: list[dict], prompt_template: str | None = None,
                 print(f"\n  ⚠️  {consecutive_errors} consecutive evaluation failures — "
                       f"aborting batch early ({total - i} job(s) not attempted). "
                       f"They'll be retried on the next run.")
-                return ok_jobs, True
+                return ok_jobs, "api"
         else:
             consecutive_errors = 0
             ok_jobs.append(job)
 
         time.sleep(0.5)
-    return ok_jobs, False
+    if li_skipped:
+        print(f"  ⚠️  {li_skipped} LinkedIn job(s) skipped — LinkedIn blocked this runner.")
+        return ok_jobs, "linkedin"
+    return ok_jobs, ""
+
+
+def batch_stop_note(reason: str) -> str:
+    """The end-of-run NOTE for evaluate_batch's stop_reason. Both feeds used to say
+    "aborted early due to repeated API errors" whatever the cause — on 2026-12-01
+    that was a LinkedIn block, with the Claude API never called once."""
+    if reason == "linkedin":
+        return ("LinkedIn blocked this runner — LinkedIn jobs were skipped and will be "
+                "picked up by a later run; other sources were evaluated.")
+    if reason == "api":
+        return ("run was aborted early due to repeated Claude API errors — some jobs "
+                "untouched, will retry next run.")
+    return ""
+
+
+def batch_stop_label(feed: str, reason: str) -> str:
+    """ntfy title for the run summary."""
+    return {"linkedin": f"{feed} — partial (LinkedIn blocked)",
+            "api":      f"{feed} — partial (API errors)"}.get(reason, feed)

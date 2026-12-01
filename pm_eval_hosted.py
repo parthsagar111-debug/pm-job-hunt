@@ -31,6 +31,7 @@ from core_eval_hosted import (
     sort_newest_first,
     within_24hrs, within_week, evaluate_batch, print_token_report, preflight_api_check,
     SEARCH_KEYWORD, JobCollector, LI_LIMITER, is_pm_eval_role,
+    batch_stop_note, batch_stop_label,
 )
 from candidate_profile import load_candidate_profile
 from decision_rules import decide
@@ -206,7 +207,11 @@ def main() -> None:
     evaluated_jobs, aborted = evaluate_batch(all_jobs, decider=decide)
 
     if not evaluated_jobs:
-        print("\n  No jobs were successfully evaluated this run (API failures only).")
+        print("\n  No jobs were successfully evaluated this run — " + (
+            f"LinkedIn blocked this runner ({LI_LIMITER.block_reason()}) and every job left "
+            f"was a LinkedIn one." if aborted == "linkedin" else
+            "the Claude API kept failing." if aborted == "api" else
+            "the Claude API failed on every job."))
         run_summary("PM Eval — FAILED", 0, 0, 0)
         sys.exit(1)
 
@@ -216,7 +221,7 @@ def main() -> None:
     n_apply, n_maybe, n_skip = save_eval_jobs(SPREADSHEET_ID, evaluated_jobs)
 
     # ntfy push notification
-    label = "PM Eval — partial (API errors)" if aborted else "PM Eval"
+    label = batch_stop_label("PM Eval", aborted)
     run_summary(label, n_apply, n_maybe, n_skip)
 
     print(f"\n{'='*55}")
@@ -224,7 +229,7 @@ def main() -> None:
     print(f"  Rate: {LI_LIMITER.summary()}")
     print_token_report(len(evaluated_jobs))
     if aborted:
-        print("  NOTE: run was aborted early due to repeated API errors — some jobs untouched, will retry next run.")
+        print(f"  NOTE: {batch_stop_note(aborted)}")
     print(f"{'='*55}\n")
 
 
