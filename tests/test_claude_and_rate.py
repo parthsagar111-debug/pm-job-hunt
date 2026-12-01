@@ -113,7 +113,7 @@ def test_batch_drops_errors_and_aborts_after_three(monkeypatch):
     monkeypatch.setattr(core, "evaluate_job", fake_eval)
     monkeypatch.setattr(core.time, "sleep", lambda s: None)
     ok, aborted = core.evaluate_batch([{"title": f"j{i}", "company": "c"} for i in range(10)])
-    assert ok == [] and aborted is True
+    assert ok == [] and aborted == "api"
     assert calls["n"] == core.CONSECUTIVE_ERROR_LIMIT   # stopped early, didn't burn the batch
 
 

@@ -111,8 +111,8 @@ def test_the_batch_stops_instead_of_grinding(limiter, monkeypatch, capsys):
     ok, aborted = core.evaluate_batch(jobs, decider=lambda f: ("Skip", ""))
 
     assert ok == []
-    assert aborted is True
-    assert "refusing this runner" in capsys.readouterr().out
+    assert aborted == "linkedin"
+    assert "blocking this runner" in capsys.readouterr().out
 
 
 def test_a_healthy_run_is_untouched(limiter, monkeypatch):
@@ -126,7 +126,7 @@ def test_a_healthy_run_is_untouched(limiter, monkeypatch):
     jobs = [{"title": "PM", "company": "ACME", "source": "LinkedIn"}]
     ok, aborted = core.evaluate_batch(jobs, decider=lambda f: ("Skip", ""))
     assert len(seen) == 1
-    assert aborted is False
+    assert aborted == ""
 
 
 # ── the slow version of a block: time, not a count (2026-11-02)
@@ -166,3 +166,55 @@ def test_the_summary_reports_time_lost(limiter):
     """It is the number that explains a long run, so it belongs in the run report."""
     limiter.record_backoff(9 * 60)
     assert "9 min in backoff" in limiter.summary()
+
+
+# ── a LinkedIn block skips LinkedIn jobs only (2026-12-01)
+_SOURCES = ["LinkedIn", "Naukri", "Hirist/IIMJobs", "IIMJobs", "Wellfound", "LinkedIn"]
+
+
+def _fake_eval(seen):
+    return (lambda job, d, r="": seen.append(job["source"]) or
+            {"decision": "Skip", "reason": "r", "gap": "None", "jd": "",
+             "features": {"jd_quality": "ok"}})
+
+
+def test_a_linkedin_block_still_evaluates_the_other_sources(limiter, monkeypatch):
+    """1 Dec backfill: 489 jobs collected, LinkedIn blocked during the search, and the
+    batch stopped at job 0 — taking 100 Naukri/Hirist/IIMJobs/Wellfound jobs with it."""
+    for _ in range(core.LI_GIVEUP_LIMIT):
+        limiter.record_giveup()
+    seen = []
+    monkeypatch.setattr(core, "evaluate_job_features", _fake_eval(seen))
+    monkeypatch.setattr(core.time, "sleep", lambda s: None)
+    jobs = [{"title": f"PM {n}", "company": "ACME", "source": s} for n, s in enumerate(_SOURCES)]
+    ok, aborted = core.evaluate_batch(jobs, decider=lambda f: ("Skip", ""))
+    assert seen == ["Naukri", "Hirist/IIMJobs", "IIMJobs", "Wellfound"]
+    assert len(ok) == 4
+    assert aborted == "linkedin"
+
+
+def test_a_block_partway_through_only_drops_the_later_linkedin_jobs(limiter, monkeypatch):
+    seen = []
+    def eval_then_block(job, d, r=""):
+        seen.append(job["source"])
+        if len(seen) == 1:                    # the first LinkedIn JD fetch trips the breaker
+            for _ in range(core.LI_GIVEUP_LIMIT):
+                limiter.record_giveup()
+        return {"decision": "Skip", "reason": "r", "gap": "None", "jd": "",
+                "features": {"jd_quality": "ok"}}
+    monkeypatch.setattr(core, "evaluate_job_features", eval_then_block)
+    monkeypatch.setattr(core.time, "sleep", lambda s: None)
+    jobs = [{"title": f"PM {n}", "company": "ACME", "source": s} for n, s in enumerate(_SOURCES)]
+    ok, aborted = core.evaluate_batch(jobs, decider=lambda f: ("Skip", ""))
+    assert seen == ["LinkedIn", "Naukri", "Hirist/IIMJobs", "IIMJobs", "Wellfound"]
+    assert aborted == "linkedin"
+
+
+def test_the_end_of_run_note_names_the_real_cause():
+    assert "LinkedIn blocked" in core.batch_stop_note("linkedin")
+    assert "API" not in core.batch_stop_note("linkedin")
+    assert "Claude API errors" in core.batch_stop_note("api")
+    assert core.batch_stop_note("") == ""
+    assert core.batch_stop_label("PM Eval", "linkedin") == "PM Eval — partial (LinkedIn blocked)"
+    assert core.batch_stop_label("PM Eval", "api") == "PM Eval — partial (API errors)"
+    assert core.batch_stop_label("PM Eval", "") == "PM Eval"
