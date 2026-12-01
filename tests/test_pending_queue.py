@@ -80,7 +80,7 @@ def run(monkeypatch):
         def lookup(self, *a): return ""
     monkeypatch.setattr(gv, "SponsorRegistry", Reg)
 
-    out = {"saved": None, "queue": None, "replace": None, "push": None}
+    out = {"saved": None, "queue": None, "replace": None, "push": None, "searched": False}
     monkeypatch.setattr(gv, "save_visa_jobs",
                         lambda sid, k, r: (out.__setitem__("saved", [j["url"] for j in k]), (len(k), len(r)))[1])
 
@@ -92,6 +92,7 @@ def run(monkeypatch):
 
     def go(found, fetch, pending=(), pending_error=None, search_backoff=0):
         def collect(seen):
+            out["searched"] = True
             lim.record_backoff(search_backoff)    # what the search phase cost
             return [dict(j) for j in found]
         monkeypatch.setattr(gv, "collect_jobs", collect)
@@ -248,3 +249,23 @@ def test_a_search_that_spent_its_budget_still_reads_jds(run):
     out = run([job(1), job(2), job(3)], fetch, search_backoff=core.LI_BACKOFF_BUDGET_S)
     assert out["saved"] == [job(1)["url"], job(2)["url"], job(3)["url"]]
     assert out["queue"] is None and out["exit"] == 0
+
+
+# ── pending-only catch-up run (2026-12-01) ─────────────────────────────────
+
+def test_pending_only_skips_the_search_and_works_the_queue(run, monkeypatch):
+    monkeypatch.setattr(gv, "PENDING_ONLY", True)
+    out = run([job(1)], lambda jid, lim: (lim.reward(), JD)[1],
+              pending=[job(7, attempts=1, deferred="2026-11-29"),
+                       job(8, attempts=2, deferred="2026-11-28")])
+    assert out["searched"] is False
+    assert out["saved"] == [job(7)["url"], job(8)["url"]]   # job(1) was never searched for
+    assert out["queue"] == [] and out["replace"] is True
+    assert out["exit"] == 0
+
+
+def test_pending_only_with_an_empty_queue_does_nothing(run, monkeypatch):
+    monkeypatch.setattr(gv, "PENDING_ONLY", True)
+    out = run([job(1)], lambda jid, lim: JD)
+    assert out["searched"] is False
+    assert out["saved"] is None and out["queue"] is None and out["exit"] == 0

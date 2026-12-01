@@ -61,6 +61,11 @@ SPREADSHEET_ID = os.environ.get("GLOBAL_VISA_SPREADSHEET_ID", "")
 # (295 of 1,366 requests refused, 281 minutes, zero new rows). Pass week explicitly
 # for a manual backfill.
 TIME_RANGE     = (os.environ.get("TIME_RANGE") or "24h").strip().lower()
+# Manual catch-up: skip the country search and spend the run on the Pending JDs queue.
+# On a throttled day the search alone costs ~30-40 min of 429 backoff and adds 150-600
+# new jobs, so a normal run never gets far into the queue. With no search, the whole
+# JD budget goes to what's already queued.
+PENDING_ONLY   = (os.environ.get("PENDING_ONLY") or "").strip().lower() in ("1", "true", "yes")
 MAX_RUNTIME_S  = 5 * 3600   # GitHub's job cap is 6h — stop early and still save
 T0             = time.time()
 
@@ -376,7 +381,7 @@ def classify(job: dict, excerpt: str) -> tuple[str, str]:
 def main() -> None:
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     print(f"\n{'='*60}")
-    print(f"  GLOBAL VISA PM FEED — {TIME_RANGE}")
+    print(f"  GLOBAL VISA PM FEED — {'pending queue only' if PENDING_ONLY else TIME_RANGE}")
     print(f"  [{now}]  {len(COUNTRIES)} countries, India + Gulf excluded")
     print(f"{'='*60}")
 
@@ -415,9 +420,17 @@ def main() -> None:
         print(f"  [sheets] Warning: couldn't read the Pending JDs tab ({e}) — continuing without it")
         pending, pending_loaded = [], False
 
-    print("\n  [1/2] Searching LinkedIn per country...")
-    found = collect_jobs(seen)
-    print(f"\n  {len(found)} new product role(s) after {(time.time()-T0)/60:.0f} min of searching")
+    if PENDING_ONLY:
+        print("\n  [1/2] PENDING_ONLY — skipping the country search; working the queue only")
+        if not pending:
+            print("  Pending JDs queue is empty" + ("" if pending_loaded else " (or couldn't be read)")
+                  + " — nothing to do.")
+            return
+        found = []
+    else:
+        print("\n  [1/2] Searching LinkedIn per country...")
+        found = collect_jobs(seen)
+        print(f"\n  {len(found)} new product role(s) after {(time.time()-T0)/60:.0f} min of searching")
     jobs = merge_pending(found, pending, seen)
     n_from_queue = len(jobs) - len(found)
     if pending:
