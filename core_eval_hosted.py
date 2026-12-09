@@ -1305,6 +1305,9 @@ def fetch_jd_infoedge(job: dict) -> str:
 # stub, a paywall, or a fragment of chrome.
 MIN_JD_CHARS = 300
 
+# A JD at least this long is not "thin", whatever the model says — see extract_features.
+THIN_JD_MAX_CHARS = 1_500
+
 # Category navigation that IIMJobs/Hirist render on every page. When the old
 # largest-<div> fallback fired, this is what it returned as the "job description".
 _JD_MENU_SIGNATURES = (
@@ -1328,7 +1331,25 @@ def is_garbage_jd(text: str) -> bool:
     return any(sig.replace(" ", "") in squashed for sig in _JD_MENU_SIGNATURES)
 
 
+# Set by fetch_jd_text: True when its last "" was a passing failure (LinkedIn refusing
+# every retry with a 429, Naukri serving a blank page) rather than a listing that has
+# no readable JD. Read it through jd_fetch_was_transient().
+_JD_FETCH_TRANSIENT = False
+
+
+def jd_fetch_was_transient() -> bool:
+    """Whether the last fetch_jd_text() that returned "" failed for a passing reason,
+    so the same URL is worth fetching again on a later run."""
+    return _JD_FETCH_TRANSIENT
+
+
 def fetch_jd_text(job: dict) -> str:
+    global _JD_FETCH_TRANSIENT
+    _JD_FETCH_TRANSIENT = False
+    return _fetch_jd_text(job)
+
+
+def _fetch_jd_text(job: dict) -> str:
     """Fetch and extract the full job description text from the job URL.
 
     Never raises — every failure path prints WHY before returning "", so a
@@ -1337,6 +1358,7 @@ def fetch_jd_text(job: dict) -> str:
     2026-08-2x alongside the JD-capture patch — this repo (pm-job-hunt) is
     the one actually running in production, so this is where the real
     fetch failures need to be visible."""
+    global _JD_FETCH_TRANSIENT
     url    = job.get("url", "")
     source = job.get("source", "")
     if not url:
@@ -1351,9 +1373,12 @@ def fetch_jd_text(job: dict) -> str:
             # the global probe plus every JD in the first two live runs. Playwright
             # is gone — it cost a 300MB chromium install per workflow run and a
             # browser process for what is a plain HTTP GET.
+            giveups0 = LI_LIMITER.giveups
             jd = fetch_jd_guest(job.get("job_id", "") or url)
             if not jd:
                 print(f"  ⚠️  JD fetch ({source}): guest endpoint returned nothing for {url}")
+                # Refused after every retry = throttled, not a JD-less listing.
+                _JD_FETCH_TRANSIENT = LI_LIMITER.giveups > giveups0
             return jd
 
         elif source == "Wellfound":
@@ -1402,6 +1427,10 @@ def fetch_jd_text(job: dict) -> str:
                 # Returning nothing is honest — the caller routes a JD-less job down the
                 # UNVERIFIED path instead of inventing a decision from a menu.
                 page_title = (soup.title.string.strip() if soup.title and soup.title.string else "")
+                # A page with no <title> at all is Naukri's bot wall, not the listing:
+                # all 12 Naukri rows filed UNVERIFIED on 2026-12-02 were this.
+                if not page_title:
+                    _JD_FETCH_TRANSIENT = True
                 print(f"  ⚠️  JD fetch ({source}): page loaded but no JD text matched — "
                       f"page title: {page_title!r}, landed at: {driver.current_url!r}")
 
@@ -2050,6 +2079,11 @@ def extract_features(job: dict, jd_text: str | None = None,
     # Local evidence wins: the model can't talk us out of what we can measure.
     if not jd_text or is_garbage_jd(jd_text):
         features["jd_quality"] = "garbage"
+    elif features.get("jd_quality") == "thin" and len(jd_text.strip()) >= THIN_JD_MAX_CHARS:
+        # The model sees at most JD_PROMPT_MAX_CHARS (head + tail), so on a long JD the
+        # responsibilities are often in the part it never saw. 63 of 84 THIN JD rows by
+        # 2026-12-09 were over this length, some 15,000 characters.
+        features["jd_quality"] = "ok"
 
     # Computed here, never asked of the model — the published title is a fact.
     features["title_is_junior"] = title_says_junior(job.get("title", ""))
@@ -2073,8 +2107,14 @@ def evaluate_job_features(job: dict, decider, region_note: str = "") -> dict:
                 "gap": "None", "jd": "",
                 "features": {"title_is_junior": True}}
 
+    jd_text = fetch_jd_text(job)
+    if not jd_text and jd_fetch_was_transient():
+        # Writing this row would mark the URL seen, so a JD that failed for a passing
+        # reason would never be fetched again — 68 of 89 UNVERIFIED rows by 2026-12-09
+        # were exactly that. Leave it unwritten and a later run collects it again.
+        return {"decision": "Deferred", "reason": "JD fetch failed temporarily",
+                "gap": "—", "jd": "", "features": {}}
     try:
-        jd_text = fetch_jd_text(job)
         features, jd_text = extract_features(job, jd_text, region_note)
     except Exception as e:
         print(f"    ⚠️  Feature extraction failed: {type(e).__name__}: {e}")
@@ -2112,6 +2152,9 @@ def evaluate_batch(jobs: list[dict], prompt_template: str | None = None,
     run. If several calls in a row fail, we stop early instead of burning through
     the whole batch against a dead key/empty balance.
 
+    Jobs whose JD fetch failed for a passing reason (decision == "Deferred") are left
+    out the same way, without counting as failures.
+
     With `decider` (PM Eval), the model extracts features and that callable decides.
     Without it (Gulf), the model returns the decision itself, unchanged.
     """
@@ -2119,6 +2162,7 @@ def evaluate_batch(jobs: list[dict], prompt_template: str | None = None,
     ok_jobs = []
     consecutive_errors = 0
     li_skipped = 0
+    deferred = 0
     for i, job in enumerate(jobs, 1):
         if LI_LIMITER.is_blocked() and job.get("source", "").startswith("LinkedIn"):
             if not li_skipped:
@@ -2135,7 +2179,8 @@ def evaluate_batch(jobs: list[dict], prompt_template: str | None = None,
         ev = (evaluate_job_features(job, decider, region_note) if decider
               else evaluate_job(job, prompt_template))
         job["evaluation"] = ev
-        badge = {"Apply": "✅", "Maybe": "🤔", "Skip": "❌", "Error": "⚠️"}.get(ev["decision"], "—")
+        badge = {"Apply": "✅", "Maybe": "🤔", "Skip": "❌", "Error": "⚠️",
+                 "Deferred": "⏸️"}.get(ev["decision"], "—")
         print(f"{badge} {ev['decision']}  |  {ev['reason']}")
         if ev.get("features"):
             # Per-job features are safe to log (no profile text) and make a wrong
@@ -2152,7 +2197,10 @@ def evaluate_batch(jobs: list[dict], prompt_template: str | None = None,
                   f"mgmt={f.get('requires_managing_pms')} "
                   f"blockers={f.get('hard_blockers')}")
 
-        if ev["decision"] == "Error":
+        if ev["decision"] == "Deferred":
+            # Not an API failure, so it doesn't count toward the abort streak.
+            deferred += 1
+        elif ev["decision"] == "Error":
             consecutive_errors += 1
             if consecutive_errors >= CONSECUTIVE_ERROR_LIMIT:
                 print(f"\n  ⚠️  {consecutive_errors} consecutive evaluation failures — "
@@ -2164,6 +2212,9 @@ def evaluate_batch(jobs: list[dict], prompt_template: str | None = None,
             ok_jobs.append(job)
 
         time.sleep(0.5)
+    if deferred:
+        print(f"  ⏸️  {deferred} job(s) deferred — JD fetch failed temporarily; not saved, "
+              f"so a later run picks them up again.")
     if li_skipped:
         print(f"  ⚠️  {li_skipped} LinkedIn job(s) skipped — LinkedIn blocked this runner.")
         return ok_jobs, "linkedin"
