@@ -1655,6 +1655,100 @@ def _load_api_key() -> str:
     return key
 
 
+# ── Workload Identity Federation (keyless auth from GitHub Actions)
+# Console API keys expire (the 2026-11-19 keys died on 2026-12-19 and every run failed
+# with 401 until a new one was pasted in). With federation the run proves who it is
+# with GitHub's own OIDC token and trades it for a short-lived Anthropic token, so
+# there is no stored key to expire. Set up in the Console under Workload identity;
+# the three IDs below are repo variables, not secrets.
+#
+# Federation is used when ANTHROPIC_FEDERATION_RULE_ID and ANTHROPIC_ORGANIZATION_ID
+# are both set (non-empty — the workflows pass `vars.X`, which is "" until the
+# variable exists). Otherwise the API key path below is unchanged, so local runs and
+# a workflow without the variables keep working.
+WIF_TOKEN_URL = "https://api.anthropic.com/v1/oauth/token"
+WIF_AUDIENCE  = "https://api.anthropic.com"
+# Renew this long before expiry. GitHub's JWT lives ~5 min, which caps the Anthropic
+# token at about 10, so a 3-hour PM Eval run renews many times.
+WIF_REFRESH_MARGIN_S = 120
+
+_wif_token = {"value": "", "expires_at": 0.0}
+
+
+def wif_configured() -> bool:
+    return bool(os.environ.get("ANTHROPIC_FEDERATION_RULE_ID", "").strip()
+                and os.environ.get("ANTHROPIC_ORGANIZATION_ID", "").strip())
+
+
+def _wif_assertion() -> str:
+    """A fresh OIDC JWT from the identity provider.
+
+    GitHub's JWTs carry a jti and Anthropic accepts each one only once, so this asks
+    GitHub for a new one on every exchange instead of reusing the last."""
+    literal = os.environ.get("ANTHROPIC_IDENTITY_TOKEN", "").strip()
+    if literal:
+        return literal
+    path = os.environ.get("ANTHROPIC_IDENTITY_TOKEN_FILE", "").strip()
+    if path:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read().strip()
+    url   = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL", "")
+    token = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "")
+    if not (url and token):
+        raise ClaudeAPIError(
+            "Federation is configured but there is no identity token: the workflow "
+            "needs `permissions: id-token: write`")
+    resp = requests.get(url, params={"audience": WIF_AUDIENCE},
+                        headers={"Authorization": f"Bearer {token}"}, timeout=20)
+    if resp.status_code != 200:
+        raise ClaudeAPIError(f"HTTP {resp.status_code} asking GitHub for an OIDC token")
+    value = (resp.json() or {}).get("value", "")
+    if not value:
+        raise ClaudeAPIError("GitHub returned no OIDC token")
+    return value
+
+
+def _wif_access_token() -> str:
+    """The cached Anthropic access token, exchanged again when it is near expiry."""
+    if _wif_token["value"] and time.time() < _wif_token["expires_at"] - WIF_REFRESH_MARGIN_S:
+        return _wif_token["value"]
+    body = {
+        "grant_type":         "urn:ietf:params:oauth:grant-type:jwt-bearer",
+        "assertion":          _wif_assertion(),
+        "federation_rule_id": os.environ["ANTHROPIC_FEDERATION_RULE_ID"].strip(),
+        "organization_id":    os.environ["ANTHROPIC_ORGANIZATION_ID"].strip(),
+    }
+    for env, field in (("ANTHROPIC_WORKSPACE_ID", "workspace_id"),
+                       ("ANTHROPIC_SERVICE_ACCOUNT_ID", "service_account_id")):
+        if os.environ.get(env, "").strip():
+            body[field] = os.environ[env].strip()
+    resp = requests.post(WIF_TOKEN_URL, json=body, timeout=20)
+    if resp.status_code != 200:
+        # The 401 is deliberately opaque; the Console says which check failed.
+        raise ClaudeAPIError(
+            f"HTTP {resp.status_code} from the federation token exchange — "
+            f"{_api_error_detail(resp)}. See the Console's Workload identity → "
+            f"authentication history for the reason.")
+    data = resp.json() or {}
+    _wif_token["value"] = data.get("access_token", "")
+    _wif_token["expires_at"] = time.time() + int(data.get("expires_in") or 0)
+    if not _wif_token["value"]:
+        raise ClaudeAPIError("Federation token exchange returned no access token")
+    return _wif_token["value"]
+
+
+def _auth_headers() -> dict:
+    """Credential header for a Messages API call: federated bearer token when
+    configured, else the API key."""
+    if wif_configured():
+        return {"Authorization": f"Bearer {_wif_access_token()}"}
+    return {"x-api-key": _load_api_key()}
+
+
+def auth_mode() -> str:
+    return "workload identity federation" if wif_configured() else "API key"
+
+
 ANTHROPIC_MODEL = "claude-haiku-4-5-20251001"
 
 # Haiku 4.5, USD per million tokens. Cache writes cost 1.25x base, reads 0.1x.
@@ -1784,7 +1878,7 @@ def preflight_api_check() -> None:
     """
     resp = requests.post(
         ANTHROPIC_URL,
-        headers={"Content-Type": "application/json", "x-api-key": _load_api_key(),
+        headers={"Content-Type": "application/json", **_auth_headers(),
                  "anthropic-version": "2023-06-01"},
         json={"model": ANTHROPIC_MODEL, "max_tokens": 1,
               "messages": [{"role": "user", "content": "ping"}]},
@@ -1792,7 +1886,7 @@ def preflight_api_check() -> None:
     )
     if not 200 <= resp.status_code < 300:
         raise ClaudeAPIError(
-            f"HTTP {resp.status_code} from the Messages API — {_api_error_detail(resp)}")
+            f"HTTP {resp.status_code} from the Messages API ({auth_mode()}) — {_api_error_detail(resp)}")
 
 class ClaudeEnumError(ClaudeSchemaError):
     """A required field held a value outside its enum. Carries the reply so a caller
@@ -1856,7 +1950,7 @@ def claude_structured(prompt: str, tool_name: str, tool_description: str,
     def _post(req_body: dict):
         return requests.post(
             ANTHROPIC_URL,
-            headers={"Content-Type": "application/json", "x-api-key": _load_api_key(),
+            headers={"Content-Type": "application/json", **_auth_headers(),
                      "anthropic-version": "2023-06-01"},
             json={
                 **req_body,

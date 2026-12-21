@@ -87,6 +87,23 @@ Repo → **Settings → Secrets and variables → Actions → New repository sec
 | `FREELANCE_SPREADSHEET_ID`    | Sheet ID for "Freelance Eval"               |
 | `NTFY_TOPIC`                  | Your ntfy topic name (e.g. `parth-pm-jobs`) |
 
+#### Keyless Claude access (recommended over `ANTHROPIC_API_KEY`)
+Console API keys expire. Workload Identity Federation lets each run sign in with
+GitHub's own identity token instead, so there is nothing to rotate:
+
+1. Claude Console → **API keys → Workload identity → Connect workload → GitHub Actions**.
+   Subject `repo:<owner>/pm-job-hunt:ref:refs/heads/master`, audience
+   `https://api.anthropic.com`, scope `workspace:inference` (or `workspace:developer`).
+2. Add three repo **variables** (Settings → Secrets and variables → Actions → Variables;
+   these are IDs, not secrets): `ANTHROPIC_FEDERATION_RULE_ID` (`fdrl_…`),
+   `ANTHROPIC_ORGANIZATION_ID` (Console → Settings → Organization) and
+   `ANTHROPIC_WORKSPACE_ID` (`wrkspc_…`).
+3. Run any feed. Its preflight error names the auth in use; a refused sign-in's reason
+   is in the Console under Workload identity → authentication history.
+
+When the variables are set they win over `ANTHROPIC_API_KEY`; when they're not, the key
+is used as before.
+
 ---
 
 ## Running
