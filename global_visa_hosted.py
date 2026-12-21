@@ -44,7 +44,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import requests
 
 from core_eval_hosted import (
-    _li_get_with_retry, _parse_li_cards, _LI_TPR, _load_api_key, claude_structured,
+    _li_get_with_retry, _parse_li_cards, _LI_TPR, _auth_headers, claude_structured,
     fetch_jd_guest, JobCollector, LI_LIMITER, LI_SWEEP_RATE, print_token_report,
     LI_MAX_EXTRA_PAGES, LI_MIN_NEW_PER_PAGE,
 )
@@ -391,7 +391,7 @@ def main() -> None:
     if not SPREADSHEET_ID:
         print("  ERROR: GLOBAL_VISA_SPREADSHEET_ID env var not set. Exiting.")
         sys.exit(1)
-    _load_api_key()   # fail fast if the key is missing
+    _auth_headers()   # fail fast if there is no usable credential (key or federation)
 
     # Only for a 7-day window. The 0.5 rate was measured on week sweeps — 907 requests
     # with 343 rate-limited — where the 429 penalties cost more than the pacing. A 24h

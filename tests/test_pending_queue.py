@@ -70,7 +70,7 @@ def run(monkeypatch):
     monkeypatch.setattr(gv, "LI_LIMITER", lim)
     monkeypatch.setattr(gv, "SPREADSHEET_ID", "sheet")
     monkeypatch.setattr(gv, "TIME_RANGE", "24h")
-    monkeypatch.setattr(gv, "_load_api_key", lambda: "k")
+    monkeypatch.setattr(gv, "_auth_headers", lambda: {"x-api-key": "k"})
     monkeypatch.setattr(gv, "load_seen_urls", lambda *a, **k: set())
     monkeypatch.setattr(gv, "classify", lambda j, e: ("YES", "we sponsor visas"))
     monkeypatch.setattr(gv, "print_token_report", lambda n: None)

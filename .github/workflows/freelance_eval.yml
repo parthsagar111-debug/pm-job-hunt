@@ -14,6 +14,12 @@ on:
 
 jobs:
   run:
+    # id-token lets the run ask GitHub for an OIDC token to trade for a short-lived
+    # Anthropic token (Workload Identity Federation) instead of a stored API key.
+    # Declaring permissions drops the rest to none, so checkout's read is restated.
+    permissions:
+      id-token: write
+      contents: read
     # Pinned for the same reason as the other feeds: ubuntu-latest moved to 26.04 on
     # 2026-11-01 and broke PM Eval without a commit.
     runs-on: ubuntu-24.04
@@ -34,6 +40,11 @@ jobs:
       - name: Run Freelance Eval
         env:
           ANTHROPIC_API_KEY:           ${{ secrets.ANTHROPIC_API_KEY }}
+          # Federation wins when these repo variables are set (they're "" until then,
+          # and the API key above is used). IDs only — not secrets.
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          ANTHROPIC_ORGANIZATION_ID:    ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+          ANTHROPIC_WORKSPACE_ID:       ${{ vars.ANTHROPIC_WORKSPACE_ID }}
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           CANDIDATE_PROFILE:           ${{ secrets.CANDIDATE_PROFILE }}
           FREELANCE_SPREADSHEET_ID:    ${{ secrets.FREELANCE_SPREADSHEET_ID }}
