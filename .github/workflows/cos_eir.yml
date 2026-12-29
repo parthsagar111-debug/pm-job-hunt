@@ -1,0 +1,44 @@
+name: Chief of Staff / EIR — India Jobs (LinkedIn, no eval)
+
+on:
+  workflow_dispatch:   # triggered externally by cron-job.org; no GitHub schedule
+    inputs:
+      time_range:
+        description: 'How far back to scrape. 24h suits the daily cron; week is a manual backfill.'
+        required: false
+        default: '24h'
+        type: choice
+        options:
+          - 24h
+          - week
+
+jobs:
+  run:
+    # No Claude calls, so no id-token; checkout only needs to read.
+    permissions:
+      contents: read
+    # Pinned for the same reason as the other feeds: ubuntu-latest moved to 26.04 on
+    # 2026-11-01 and broke PM Eval without a commit.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60   # three LinkedIn searches; the backoff budget stops it well before
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Python dependencies
+        run: pip install -r requirements_hosted.txt
+
+      # No Chrome step: LinkedIn search uses the guest endpoint.
+
+      - name: Run Chief of Staff / EIR feed
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          COS_EIR_SPREADSHEET_ID:      ${{ secrets.COS_EIR_SPREADSHEET_ID }}
+          NTFY_TOPIC:                  ${{ secrets.NTFY_TOPIC }}
+          TIME_RANGE:                  ${{ inputs.time_range || '24h' }}
+          PYTHONUNBUFFERED:            '1'
+        run: python cos_eir_hosted.py

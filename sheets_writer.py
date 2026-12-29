@@ -487,6 +487,41 @@ def save_flexingit_projects(spreadsheet_id: str, projects: list[dict]) -> int:
     print(f"  Sheets: +{len(rows)} {TAB_FLEXINGIT}")
     return len(rows)
 
+# Chief of Staff / EIR feed: a plain deduped list for manual review, no scoring.
+# The first seven columns are the old (Aug 2026) feed's, so the same sheet carries on;
+# "Posted" is new and is appended to an existing header row by _ensure_tab.
+HEADERS_LISTINGS = [
+    "Month", "Date Found", "Title", "Company", "Location", "Source", "URL", "Posted",
+]
+
+
+def save_listing_jobs(spreadsheet_id: str, jobs: list[dict]) -> int:
+    """Append jobs not already on the Listings tab. Returns rows written."""
+    client = _get_client()
+    sh     = _with_retry(client.open_by_key, spreadsheet_id)
+    seen   = _load_seen_urls(sh, tabs=(TAB_LISTINGS,))
+    now    = _now_ist()
+    rows   = []
+    for job in jobs:
+        url = _clean_url(job.get("url", ""))
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        rows.append({
+            "Month": now.strftime("%Y-%m"), "Date Found": now.strftime("%Y-%m-%d %H:%M"),
+            "Title": job.get("title", ""), "Company": job.get("company", ""),
+            "Location": job.get("location", ""), "Source": job.get("source", ""),
+            "URL": url, "Posted": job.get("posted", ""),
+        })
+    ws = _ensure_tab(sh, TAB_LISTINGS, HEADERS_LISTINGS)
+    if rows:
+        _with_retry(ws.append_rows,
+                    _align_rows(rows, _live_headers(ws, HEADERS_LISTINGS), TAB_LISTINGS),
+                    value_input_option="USER_ENTERED")
+    print(f"  Sheets: +{len(rows)} {TAB_LISTINGS}")
+    return len(rows)
+
+
 def save_eval_jobs(spreadsheet_id: str, jobs: list[dict]) -> tuple[int, int, int]:
     client = _get_client()
     sh     = _with_retry(client.open_by_key, spreadsheet_id)

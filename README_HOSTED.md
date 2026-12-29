@@ -8,6 +8,7 @@
 | **Global Visa PM** | `global_visa_hosted.py` | PM jobs in 12 countries whose JD offers visa sponsorship, plus UK/NL licensed-sponsor flags — LinkedIn, last 24h | `GLOBAL_VISA_SPREADSHEET_ID` |
 | **Freelance Eval** | `freelance_eval_hosted.py` | Freelance / part-time / contract roles of any kind in India — LinkedIn, 9 keyword searches, last 24h | `FREELANCE_SPREADSHEET_ID` |
 | **FlexingIt** | `flexingit_hosted.py` | New consulting projects on flexingit.com (sitemap → project pages), no scoring | `FREELANCE_SPREADSHEET_ID` ("FlexingIt" tab) |
+| **Chief of Staff / EIR** | `cos_eir_hosted.py` | Chief of Staff, EIR and Founder's Office roles in India — LinkedIn only, 3 keyword searches, no scoring, internships dropped | `COS_EIR_SPREADSHEET_ID` ("Listings" tab) |
 
 All three are triggered externally by cron-job.org calling GitHub's `workflow_dispatch`
 API (not GitHub's own built-in cron). PM Eval currently runs every 30 minutes.
@@ -85,6 +86,7 @@ Repo → **Settings → Secrets and variables → Actions → New repository sec
 | `GULF_SPREADSHEET_ID`         | Sheet ID for "Gulf PM Eval"                 |
 | `GLOBAL_VISA_SPREADSHEET_ID`  | Sheet ID for "Global Visa PM"               |
 | `FREELANCE_SPREADSHEET_ID`    | Sheet ID for "Freelance Eval"               |
+| `COS_EIR_SPREADSHEET_ID`      | Sheet ID for "Chief of Staff / EIR"         |
 | `NTFY_TOPIC`                  | Your ntfy topic name (e.g. `parth-pm-jobs`) |
 
 #### Keyless Claude access (recommended over `ANTHROPIC_API_KEY`)
