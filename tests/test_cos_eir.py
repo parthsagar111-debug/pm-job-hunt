@@ -110,6 +110,9 @@ def run(monkeypatch, limiter):
     monkeypatch.setattr(cos, "load_seen_urls", lambda sid, tabs: set())
     monkeypatch.setattr(cos, "push", lambda title, msg, prio="default": pushes.append((title, msg)))
     monkeypatch.setattr(cos, "save_listing_jobs", lambda sid, jobs: saved.append(jobs) or len(jobs))
+    monkeypatch.setattr(cos, "fetch_jd_guest", lambda ref: f"JD for {ref}")
+    monkeypatch.setattr(cos, "load_listings_missing_jd", lambda sid: [])
+    monkeypatch.setattr(cos, "write_listing_jds", lambda sid, jds: len(jds))
     return pushes, saved
 
 
@@ -155,3 +158,66 @@ def test_a_missing_sheet_id_exits(monkeypatch, run):
     monkeypatch.setattr(cos, "SPREADSHEET_ID", "")
     with pytest.raises(SystemExit):
         cos.main()
+
+
+# ── JDs (column H)
+def test_new_listings_are_saved_with_their_jd(monkeypatch, run):
+    _, saved = run
+    monkeypatch.setattr(cos, "collect", lambda seen: [_job(1)])
+    cos.main()
+    assert saved[0][0]["jd"] == "JD for https://www.linkedin.com/jobs/view/1?trk=x"
+
+
+def test_jd_fetching_stops_when_linkedin_blocks_but_rows_are_still_saved(monkeypatch, run, limiter):
+    _, saved = run
+    calls = []
+
+    def jd(ref):
+        calls.append(ref)
+        limiter.giveups = core.LI_GIVEUP_LIMIT
+        return ""
+
+    monkeypatch.setattr(cos, "fetch_jd_guest", jd)
+    monkeypatch.setattr(cos, "collect", lambda seen: [_job(1), _job(2, "B")])
+    cos.main()
+    assert len(calls) == 1 and len(saved[0]) == 2
+    assert "jd" not in saved[0][1]
+
+
+def test_earlier_rows_without_a_jd_are_filled(monkeypatch, run):
+    written = {}
+    monkeypatch.setattr(cos, "collect", lambda seen: [])
+    monkeypatch.setattr(cos, "load_listings_missing_jd", lambda sid: [
+        (5, "https://www.linkedin.com/jobs/view/5"), (9, "https://www.linkedin.com/jobs/view/9")])
+    monkeypatch.setattr(cos, "write_listing_jds", lambda sid, jds: written.update(jds) or len(jds))
+    cos.main()
+    assert written == {5: "JD for https://www.linkedin.com/jobs/view/5",
+                       9: "JD for https://www.linkedin.com/jobs/view/9"}
+
+
+def test_the_fill_is_capped_and_skips_this_runs_rows(monkeypatch, run):
+    fetched = []
+    monkeypatch.setattr(cos, "fetch_jd_guest", lambda ref: fetched.append(ref) or "jd")
+    monkeypatch.setattr(cos, "collect", lambda seen: [_job(1)])
+    monkeypatch.setattr(cos, "load_listings_missing_jd", lambda sid: [
+        (2, "https://www.linkedin.com/jobs/view/1")] +
+        [(i, f"https://www.linkedin.com/jobs/view/x{i}") for i in range(3, 3 + 80)])
+    cos.main()
+    # 1 for the new job + the cap; the new job's own row isn't fetched twice.
+    assert len(fetched) == 1 + cos.MAX_JD_FILLS
+    assert fetched.count("https://www.linkedin.com/jobs/view/1") == 0
+
+
+def test_an_unreadable_jd_column_doesnt_fail_the_run(monkeypatch, run):
+    pushes, _ = run
+    monkeypatch.setattr(cos, "collect", lambda seen: [])
+    monkeypatch.setattr(cos, "load_listings_missing_jd",
+                        lambda sid: (_ for _ in ()).throw(RuntimeError("boom")))
+    cos.main()
+    assert "run complete" in pushes[0][0]
+
+
+def test_the_listings_headers_match_the_existing_eight_columns():
+    import sheets_writer as sw
+    assert sw.HEADERS_LISTINGS == ["Month", "Date Found", "Title", "Company",
+                                   "Location", "Source", "URL", "JD"]

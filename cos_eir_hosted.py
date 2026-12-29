@@ -9,7 +9,9 @@ roles, so this is a plain deduped list of matching listings for manual review.
 
 Runs once and exits. Triggered externally (cron-job.org) via workflow_dispatch.
 
-Output:  the "Listings" tab of the COS_EIR_SPREADSHEET_ID sheet
+Output:  the "Listings" tab of the COS_EIR_SPREADSHEET_ID sheet, JD in column H.
+         Rows whose JD couldn't be fetched (LinkedIn throttling) are filled in by a
+         later run.
 Notify:  ntfy push with the count
 
 Environment:
@@ -26,8 +28,11 @@ from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from core_eval_hosted import LI_LIMITER, fetch_linkedin, sort_newest_first
-from sheets_writer import TAB_LISTINGS, load_seen_urls, save_listing_jobs
+from core_eval_hosted import LI_LIMITER, fetch_jd_guest, fetch_linkedin, sort_newest_first
+from sheets_writer import (
+    TAB_LISTINGS, load_listings_missing_jd, load_seen_urls, save_listing_jobs,
+    write_listing_jds,
+)
 from ntfy_notify import push
 
 FEED_NAME      = "Chief of Staff / EIR"
@@ -56,6 +61,13 @@ _TITLE_PATTERN = re.compile(
 # "Founder's Office" pulls in a lot of internships (4 of 10 hits on 2026-12-29's
 # first run). Like the PM feeds' junior-title rule, they're dropped.
 _INTERN_PATTERN = re.compile(r"(?<![a-z])intern(ship)?s?(?![a-z])", re.I)
+
+# Rows already in the sheet with an empty JD are filled at most this many per run,
+# so a big backlog can't spend the whole LinkedIn budget at once.
+MAX_JD_FILLS = 50
+
+# JD fetches get their own LinkedIn backoff budget, separate from the searches'.
+JD_BACKOFF_BUDGET_S = 20 * 60
 
 # Same cap as the other feeds: one company can't fill the sheet.
 MAX_PER_COMPANY = 2
@@ -97,6 +109,40 @@ def collect(seen: set[str], time_range: str = TIME_RANGE) -> list[dict]:
     return jobs
 
 
+def fetch_jds(jobs: list[dict]) -> int:
+    """Add "jd" to each job from LinkedIn's guest endpoint. Stops fetching once
+    LinkedIn blocks the runner; those rows are saved without a JD and filled later.
+    Returns how many JDs were fetched."""
+    n = 0
+    for job in jobs:
+        if LI_LIMITER.is_blocked():
+            break
+        job["jd"] = fetch_jd_guest(job.get("job_id") or job.get("url", ""))
+        n += bool(job["jd"])
+    return n
+
+
+def fill_missing_jds(skip_urls: set[str]) -> int:
+    """Fill the JD column for rows saved earlier without one (including the
+    2026-12-29 backfill, which ran before JDs were fetched). Returns cells filled."""
+    try:
+        missing = [(row, url) for row, url in load_listings_missing_jd(SPREADSHEET_ID)
+                   if _clean(url) not in skip_urls]
+    except Exception as e:
+        print(f"  ⚠️  Couldn't read rows missing a JD ({e}) — skipping the fill")
+        return 0
+    if not missing:
+        return 0
+    print(f"\n  Filling JDs for {min(len(missing), MAX_JD_FILLS)} of {len(missing)} "
+          f"earlier row(s) without one")
+    found = {}
+    for row, url in missing[:MAX_JD_FILLS]:
+        if LI_LIMITER.is_blocked():
+            break
+        found[row] = fetch_jd_guest(url)
+    return write_listing_jds(SPREADSHEET_ID, found)
+
+
 def main() -> None:
     print(f"\n{'=' * 55}")
     print(f"  {FEED_NAME.upper()} FEED — {TIME_RANGE}  [{datetime.now():%Y-%m-%d %H:%M:%S}]")
@@ -123,7 +169,13 @@ def main() -> None:
     blocked = LI_LIMITER.is_blocked()
     print(f"\n  {len(jobs)} new listing(s)")
 
+    LI_LIMITER.start_phase(JD_BACKOFF_BUDGET_S, "JD phase")
+    n_jd = fetch_jds(jobs) if jobs else 0
+    if jobs:
+        print(f"  JDs: {n_jd} of {len(jobs)} fetched")
     n_new = save_listing_jobs(SPREADSHEET_ID, jobs) if jobs else 0
+    n_filled = fill_missing_jds({_clean(j.get("url", "")) for j in jobs})
+    blocked = blocked or LI_LIMITER.is_blocked()
 
     if blocked and not n_new:
         push(f"{FEED_NAME} — LinkedIn blocked the runner",
@@ -133,7 +185,7 @@ def main() -> None:
     push(f"{FEED_NAME} — run complete",
          f"{n_new} new listing(s)." + (" LinkedIn throttled part of the run." if blocked else ""),
          "high" if n_new else "default")
-    print(f"\n  Done. {n_new} new listing(s) written.")
+    print(f"\n  Done. {n_new} new listing(s) written, {n_filled} earlier JD(s) filled.")
 
 
 if __name__ == "__main__":

@@ -488,10 +488,9 @@ def save_flexingit_projects(spreadsheet_id: str, projects: list[dict]) -> int:
     return len(rows)
 
 # Chief of Staff / EIR feed: a plain deduped list for manual review, no scoring.
-# The first seven columns are the old (Aug 2026) feed's, so the same sheet carries on;
-# "Posted" is new and is appended to an existing header row by _ensure_tab.
+# Same eight columns as the existing sheet (A–H), JD in H.
 HEADERS_LISTINGS = [
-    "Month", "Date Found", "Title", "Company", "Location", "Source", "URL", "Posted",
+    "Month", "Date Found", "Title", "Company", "Location", "Source", "URL", "JD",
 ]
 
 
@@ -511,7 +510,7 @@ def save_listing_jobs(spreadsheet_id: str, jobs: list[dict]) -> int:
             "Month": now.strftime("%Y-%m"), "Date Found": now.strftime("%Y-%m-%d %H:%M"),
             "Title": job.get("title", ""), "Company": job.get("company", ""),
             "Location": job.get("location", ""), "Source": job.get("source", ""),
-            "URL": url, "Posted": job.get("posted", ""),
+            "URL": url, "JD": _jd_for_row(job.get("jd", "")),
         })
     ws = _ensure_tab(sh, TAB_LISTINGS, HEADERS_LISTINGS)
     if rows:
@@ -520,6 +519,41 @@ def save_listing_jobs(spreadsheet_id: str, jobs: list[dict]) -> int:
                     value_input_option="USER_ENTERED")
     print(f"  Sheets: +{len(rows)} {TAB_LISTINGS}")
     return len(rows)
+
+
+def load_listings_missing_jd(spreadsheet_id: str) -> list[tuple[int, str]]:
+    """(sheet row number, URL) for every Listings row that has a URL but no JD."""
+    sh = _with_retry(_get_client().open_by_key, spreadsheet_id)
+    ws = sh.worksheet(TAB_LISTINGS)
+    headers = [h.strip() for h in _with_retry(ws.row_values, 1)]
+    if "URL" not in headers or "JD" not in headers:
+        print(f"  [sheets] {TAB_LISTINGS} has no URL or JD header — can't fill JDs")
+        return []
+    urls = _with_retry(ws.col_values, headers.index("URL") + 1)
+    jds  = _with_retry(ws.col_values, headers.index("JD") + 1)
+    out = []
+    for i, url in enumerate(urls[1:], start=2):           # row 1 is the header
+        jd = jds[i - 1] if i - 1 < len(jds) else ""
+        if url.strip() and not jd.strip():
+            out.append((i, url.strip()))
+    return out
+
+
+def write_listing_jds(spreadsheet_id: str, jds: dict[int, str]) -> int:
+    """Write {sheet row: JD text} into the Listings JD column. Returns cells written."""
+    jds = {row: text for row, text in jds.items() if text}
+    if not jds:
+        return 0
+    sh = _with_retry(_get_client().open_by_key, spreadsheet_id)
+    ws = sh.worksheet(TAB_LISTINGS)
+    headers = [h.strip() for h in _with_retry(ws.row_values, 1)]
+    col = gspread.utils.rowcol_to_a1(1, headers.index("JD") + 1).rstrip("1")
+    _with_retry(ws.batch_update,
+                [{"range": f"{col}{row}", "values": [[_jd_for_row(text)]]}
+                 for row, text in sorted(jds.items())],
+                value_input_option="RAW")
+    print(f"  Sheets: filled {len(jds)} JD(s) on {TAB_LISTINGS}")
+    return len(jds)
 
 
 def save_eval_jobs(spreadsheet_id: str, jobs: list[dict]) -> tuple[int, int, int]:
