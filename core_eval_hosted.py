@@ -496,11 +496,15 @@ LI_LIMITER = RateLimiter()
 
 def fetch_linkedin(keyword: str = SEARCH_KEYWORD, time_range: str = "24h",
                    location: str = SEARCH_LOCATION, paginate: bool = False,
-                   limit: int = TOP_N) -> list[dict]:
+                   limit: int = TOP_N,
+                   title_ok: Callable[[str], bool] | None = None) -> list[dict]:
     """
     The main search page returns ~60 results max. With paginate=True, keeps
     pulling LinkedIn's guest "see more" endpoint until it runs dry — needed for
     week-long windows, where 60 is nowhere near everything.
+
+    title_ok picks which titles are kept; it defaults to is_pm_role (see
+    _parse_li_cards). The Chief of Staff feed passes its own.
     """
     tpr   = _LI_TPR.get(time_range, "r86400")
     query = (
@@ -512,7 +516,7 @@ def fetch_linkedin(keyword: str = SEARCH_KEYWORD, time_range: str = "24h",
     r = _li_get_with_retry(f"https://www.linkedin.com/jobs/search/?{query}")
     if r is None:
         return []
-    hits, all_ids = _parse_li_cards(r.text)
+    hits, all_ids = _parse_li_cards(r.text, title_ok)
     pages = 1
 
     if paginate:
@@ -522,7 +526,7 @@ def fetch_linkedin(keyword: str = SEARCH_KEYWORD, time_range: str = "24h",
                 f"?{query}&start={len(all_ids)}")
             if r is None:
                 break
-            page_hits, page_ids = _parse_li_cards(r.text)
+            page_hits, page_ids = _parse_li_cards(r.text, title_ok)
             if not page_ids - all_ids:   # empty page, or LinkedIn looping back
                 break
             all_ids |= page_ids
