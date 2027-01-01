@@ -34,6 +34,13 @@ licence means the employer *can* sponsor, not that they will, so it never promot
 job into Listings. UK/NL jobs whose JD never mentions visas appear as `NOT STATED`
 with the licence recorded.
 
+**Checked Jobs** remembers, by LinkedIn job ID, every job whose description was read
+and never mentions a visa, so later runs skip downloading it again. Only successful
+reads are recorded; throttled or failed downloads stay retryable. Rows older than 30
+days are trimmed, since no search window reaches back that far. The run log shows
+LinkedIn search and description requests separately (retries included) and how many
+downloads the record prevented.
+
 A 24h sweep takes ~40 min: ~1,700 LinkedIn requests at the ~1 req/s ceiling.
 
 **Freelance Eval** is not limited to PM: it is open to any role and judges

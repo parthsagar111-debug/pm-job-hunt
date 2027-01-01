@@ -13,7 +13,9 @@ Runs ONCE and exits. Triggered via workflow_dispatch (cron-job.org or manually).
 
 Source:   LinkedIn (per-country search + guest JD endpoint, no browser)
 Output:   Google Sheet — "Listings" (YES / CONDITIONAL) and "No Sponsorship"
-          (the rejected ones, with the quoted evidence)
+          (the rejected ones, with the quoted evidence); "Checked Jobs" (LinkedIn job IDs
+          whose description was read and never mentions a visa, so later runs skip
+          the download)
 Notify:   ntfy push notification after run
 
 Required environment variables (set as GitHub Actions secrets):
@@ -51,7 +53,8 @@ from core_eval_hosted import (
 from gulf_eval_hosted import is_gulf_location
 from sponsor_registry import SponsorRegistry
 from sheets_writer import (save_visa_jobs, load_seen_urls, load_pending_jobs, save_pending_jobs,
-                           TAB_LISTINGS, TAB_NO_SPONSOR)
+                           TAB_LISTINGS, TAB_NO_SPONSOR, TAB_CHECKED, li_job_id,
+                           load_checked_job_ids, save_checked_jobs)
 from ntfy_notify import push
 
 SPREADSHEET_ID = os.environ.get("GLOBAL_VISA_SPREADSHEET_ID", "")
@@ -283,6 +286,19 @@ def run_outcome(jd_ok: int, attempted: int, n_deferred: int, hard_blocked: bool)
     return "ok"
 
 
+def skip_checked(jobs: list[dict], checked: set[str]) -> tuple[list[dict], int]:
+    """Drop jobs whose description was already read and had no visa terms. Returns
+    (jobs still to fetch, unique job IDs skipped)."""
+    keep, skipped = [], set()
+    for j in jobs:
+        jid = li_job_id(j)
+        if jid and jid in checked:
+            skipped.add(jid)
+        else:
+            keep.append(j)
+    return keep, len(skipped)
+
+
 def defer(job: dict, today: datetime) -> dict:
     if not job.get("deferred"):
         job["deferred"] = today.strftime("%Y-%m-%d")
@@ -420,6 +436,14 @@ def main() -> None:
         print(f"  [sheets] Warning: couldn't read the Pending JDs tab ({e}) — continuing without it")
         pending, pending_loaded = [], False
 
+    # Not fatal: without it the run just downloads silent JDs again, as before.
+    try:
+        checked = load_checked_job_ids(SPREADSHEET_ID)
+        print(f"  {TAB_CHECKED}: {len(checked)} job ID(s) already read with no visa mention")
+    except Exception as e:
+        print(f"  [sheets] Warning: couldn't read the {TAB_CHECKED} tab ({e}) — continuing without it")
+        checked = set()
+
     if PENDING_ONLY:
         print("\n  [1/2] PENDING_ONLY — skipping the country search; working the queue only")
         if not pending:
@@ -436,6 +460,10 @@ def main() -> None:
     if pending:
         print(f"  + {n_from_queue} job(s) carried over from the Pending JDs queue "
               f"({len(pending) - n_from_queue} of the {len(pending)} queued already handled)")
+    jobs, n_skipped_checked = skip_checked(jobs, checked)
+    if n_skipped_checked:
+        print(f"  {TAB_CHECKED}: skipping {n_skipped_checked} job(s) whose description was "
+              f"already read (no visa mention)")
 
     print("\n  [2/2] Fetching JDs and checking visa support...")
     LI_LIMITER.start_phase(LI_JD_BACKOFF_BUDGET_S, "JD phase")
@@ -443,6 +471,7 @@ def main() -> None:
     registry = SponsorRegistry()
     today    = datetime.now()
     deferred: list[dict] = []
+    silent:   list[dict] = []     # read OK, no visa terms → Checked Jobs
     jd_ok = jd_fail = 0
     for i, job in enumerate(jobs, 1):
         if time.time() - T0 > MAX_RUNTIME_S:
@@ -469,6 +498,7 @@ def main() -> None:
         excerpt = visa_excerpt(jd)
         if not excerpt:
             counts["no visa terms"] += 1
+            silent.append(job)
             # The JD says nothing about visas — but if the employer holds a UK/NL
             # sponsor licence, that's exactly the case the registers exist for, and
             # the job is worth surfacing. Recorded as NOT STATED so the Visa column
@@ -502,6 +532,11 @@ def main() -> None:
 
     n_licensed = sum(1 for j in keepers + rejected if j.get("sponsor_licence"))
     print(f"\n  Rate: {LI_LIMITER.summary()}")
+    print(f"  LinkedIn requests (retries included): "
+          f"{LI_LIMITER.by_kind['search']} search, {LI_LIMITER.by_kind['description']} description"
+          + (f", {LI_LIMITER.by_kind['other']} other" if LI_LIMITER.by_kind['other'] else ""))
+    print(f"  {TAB_CHECKED}: {n_skipped_checked} description download(s) prevented, "
+          f"{len(silent)} new job(s) with no visa mention")
     print(f"  Sponsor registers: {n_licensed} job(s) at a licensed UK/NL sponsor, "
           f"{counts['licensed sponsor, JD silent']} of them with a JD that never mentions visas"
           + (f" | {'; '.join(registry.errors)}" if registry.errors else ""))
@@ -513,6 +548,13 @@ def main() -> None:
 
     n_new, n_no = ((0, 0) if not (keepers or rejected)
                    else save_visa_jobs(SPREADSHEET_ID, keepers, rejected))
+
+    if silent:
+        try:
+            save_checked_jobs(SPREADSHEET_ID, silent, today)
+        except Exception as e:
+            print(f"  [sheets] Warning: couldn't save {len(silent)} job(s) to {TAB_CHECKED} ({e}) — "
+                  f"their descriptions will be downloaded again next time")
 
     # Rewrite the queue: everything loaded from it was either handled above or is in
     # `deferred` again with attempts+1. Skipped entirely when there was no queue and

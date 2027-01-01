@@ -89,6 +89,8 @@ def run(monkeypatch):
         return len(jobs)
     monkeypatch.setattr(gv, "save_pending_jobs", save_q)
     monkeypatch.setattr(gv, "push", lambda t, m, p="default": out.__setitem__("push", t))
+    monkeypatch.setattr(gv, "load_checked_job_ids", lambda sid: set())
+    monkeypatch.setattr(gv, "save_checked_jobs", lambda sid, jobs, today: len(jobs))
 
     def go(found, fetch, pending=(), pending_error=None, search_backoff=0):
         def collect(seen):
