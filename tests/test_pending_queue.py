@@ -130,9 +130,9 @@ def test_a_spent_budget_mid_run_queues_the_rest_but_stays_green(run):
         return JD
     out = run([job(1), job(2), job(3), job(4)], fetch)
     assert out["saved"] == [job(1)["url"]]
-    assert [j["url"] for j in out["queue"]] == [job(2)["url"], job(3)["url"], job(4)["url"]]
+    assert [j["url"] for j in out["queue"]] == [job(3)["url"], job(4)["url"], job(2)["url"]]
     # Only the job that was actually requested pays an attempt.
-    assert [j["attempts"] for j in out["queue"]] == [1, 0, 0]
+    assert [j["attempts"] for j in out["queue"]] == [0, 0, 1]
     assert all(j["deferred"] for j in out["queue"])      # the 7-day clock starts for all
     assert out["exit"] == 0
     assert "throttled" in out["push"]

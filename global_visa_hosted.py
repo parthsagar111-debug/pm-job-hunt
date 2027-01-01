@@ -623,7 +623,9 @@ def main() -> None:
     # Rewrite the queue: everything loaded from it was either handled above or is in
     # `deferred` (attempts+1) or `untouched` (attempts unchanged). Skipped entirely when there was no queue and
     # nothing to add, so a healthy run costs no extra Sheets writes.
-    queue, n_dropped = prune_pending(deferred + untouched, today)
+    # Tried jobs go to the back: the next run starts from the front, so otherwise a few
+    # blocked runs would spend all their attempts on the same jobs and drop them.
+    queue, n_dropped = prune_pending(untouched + deferred, today)
     if n_dropped:
         print(f"  Pending JDs: dropped {n_dropped} job(s) tried {PENDING_MAX_ATTEMPTS}+ times "
               f"or queued for over {PENDING_MAX_AGE_DAYS} days")
