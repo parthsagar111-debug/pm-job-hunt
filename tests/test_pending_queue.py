@@ -92,10 +92,11 @@ def run(monkeypatch):
     monkeypatch.setattr(gv, "load_checked_job_ids", lambda sid: set())
     monkeypatch.setattr(gv, "save_checked_jobs", lambda sid, jobs, today: len(jobs))
 
-    def go(found, fetch, pending=(), pending_error=None, search_backoff=0):
-        def collect(seen):
+    def go(found, fetch, pending=(), pending_error=None, search_backoff=None):
+        def collect(seen, coverage=None):
             out["searched"] = True
-            lim.record_backoff(search_backoff)    # what the search phase cost
+            if search_backoff == "spent":         # the search used the whole budget
+                lim.allow_wait(10**6)
             return [dict(j) for j in found]
         monkeypatch.setattr(gv, "collect_jobs", collect)
         def load(sid):
@@ -113,6 +114,7 @@ def run(monkeypatch):
     return go
 
 
+JD_PHASE_S = 60 * 60
 JD = "We sponsor visas for this role.\n" + "x" * 200
 
 
@@ -122,14 +124,16 @@ def test_a_spent_budget_mid_run_queues_the_rest_but_stays_green(run):
     def fetch(jid, lim):
         if jid.endswith("2"):                 # 2nd job: the give-up that spends the budget
             lim.giveups += 1
-            lim.backoff_s += gv.LI_JD_BACKOFF_BUDGET_S
+            assert not lim.allow_wait(10**6)   # the next wait does not fit
             return ""
         lim.reward()
         return JD
     out = run([job(1), job(2), job(3), job(4)], fetch)
     assert out["saved"] == [job(1)["url"]]
     assert [j["url"] for j in out["queue"]] == [job(2)["url"], job(3)["url"], job(4)["url"]]
-    assert all(j["attempts"] == 1 for j in out["queue"])
+    # Only the job that was actually requested pays an attempt.
+    assert [j["attempts"] for j in out["queue"]] == [1, 0, 0]
+    assert all(j["deferred"] for j in out["queue"])      # the 7-day clock starts for all
     assert out["exit"] == 0
     assert "throttled" in out["push"]
 
@@ -139,7 +143,7 @@ def test_a_spent_budget_that_read_almost_nothing_fails(run):
     def fetch(jid, lim):
         if jid.endswith("01"):                # the very first JD spends the budget
             lim.giveups += 1
-            lim.backoff_s += gv.LI_JD_BACKOFF_BUDGET_S
+            assert not lim.allow_wait(10**6)   # the next wait does not fit
             return ""
         return JD
     out = run([job(n) for n in range(1, 21)], fetch)
@@ -172,7 +176,7 @@ def test_run_outcome_thresholds():
 
 def test_block_reason_names_the_real_cause():
     lim = core.RateLimiter()
-    lim.start_phase(gv.LI_JD_BACKOFF_BUDGET_S, "JD phase")
+    lim.start_phase(JD_PHASE_S, "JD phase")
     lim.record_giveup()
     lim.record_backoff(62 * 60)
     msg = lim.block_reason()
@@ -218,19 +222,19 @@ def test_an_unreadable_queue_is_appended_to_not_overwritten(run):
     assert [j["url"] for j in out["queue"]] == [job(1)["url"]]
 
 
-# ── the JD phase gets its own backoff budget (2026-11-19) ──────────────────
+# ── RateLimiter phases (PM Eval still uses them; Global Visa has one run budget) ──
 
 def test_a_new_phase_gets_a_fresh_backoff_budget():
     lim = core.RateLimiter()
     lim.record_backoff(core.LI_BACKOFF_BUDGET_S)
     assert lim.is_blocked()                       # search used up its 30 min
-    lim.start_phase(gv.LI_JD_BACKOFF_BUDGET_S, "JD phase")
+    lim.start_phase(JD_PHASE_S, "JD phase")
     assert not lim.is_blocked()                   # the JD phase starts clean
-    lim.record_backoff(gv.LI_JD_BACKOFF_BUDGET_S - 1)
+    lim.record_backoff(JD_PHASE_S - 1)
     assert not lim.is_blocked()
     lim.record_backoff(1)
     assert lim.is_blocked()
-    assert lim.backoff_s == core.LI_BACKOFF_BUDGET_S + gv.LI_JD_BACKOFF_BUDGET_S  # total still reported
+    assert lim.backoff_s == core.LI_BACKOFF_BUDGET_S + JD_PHASE_S  # total still reported
 
 
 def test_a_hard_block_carries_across_phases():
@@ -238,19 +242,19 @@ def test_a_hard_block_carries_across_phases():
     lim = core.RateLimiter()
     for _ in range(core.LI_GIVEUP_LIMIT):
         lim.record_giveup()
-    lim.start_phase(gv.LI_JD_BACKOFF_BUDGET_S, "JD phase")
+    lim.start_phase(JD_PHASE_S, "JD phase")
     assert lim.is_blocked()
 
 
-def test_a_search_that_spent_its_budget_still_reads_jds(run):
-    """19 Nov 10:12: the search reached the JD phase with 30 min of backoff spent and
-    read 13 of 615 JDs. With its own budget the JD phase reads them all."""
-    def fetch(jid, lim):
-        lim.reward()
-        return JD
-    out = run([job(1), job(2), job(3)], fetch, search_backoff=core.LI_BACKOFF_BUDGET_S)
-    assert out["saved"] == [job(1)["url"], job(2)["url"], job(3)["url"]]
-    assert out["queue"] is None and out["exit"] == 0
+def test_a_search_that_hit_the_run_budget_leaves_every_jd_untouched(run, monkeypatch):
+    """The budget is shared: once the search has used it, no JD is requested, and no
+    job pays an attempt for that."""
+    fetched = []
+    out = run([job(1)], lambda jid, lim: fetched.append(jid) or JD,
+              pending=[job(7, attempts=3, deferred=datetime.now().strftime("%Y-%m-%d"))],
+              search_backoff="spent")
+    assert fetched == []
+    assert [(j["url"], j["attempts"]) for j in out["queue"]] == [(job(7)["url"], 3), (job(1)["url"], 0)]
 
 
 # ── pending-only catch-up run (2026-12-01) ─────────────────────────────────

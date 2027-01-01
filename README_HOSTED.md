@@ -41,6 +41,14 @@ days are trimmed, since no search window reaches back that far. The run log show
 LinkedIn search and description requests separately (retries included) and how many
 downloads the record prevented.
 
+**Wait budget:** the whole run, search and descriptions together, may spend 10 minutes
+waiting after LinkedIn rate limits. If the next wait wouldn't fit, it saves, queues
+every unread job in **Pending JDs** and exits. Change it for one run with the
+`wait_budget_min` input, or for every run with a `GLOBAL_VISA_WAIT_BUDGET_MIN` repo
+variable. A queued job loses one of its 4 attempts only when its description was
+actually requested; any job still unread after 7 days is dropped. The log lists the
+countries that were partially searched or never reached.
+
 A 24h sweep takes ~40 min: ~1,700 LinkedIn requests at the ~1 req/s ceiling.
 
 **Freelance Eval** is not limited to PM: it is open to any role and judges
