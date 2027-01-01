@@ -115,11 +115,23 @@ def test_only_the_job_that_was_tried_uses_an_attempt(run, limiter):
     out = run(lambda url: Resp(429), pending=[queued(1, 1), queued(2, 3), queued(3, 0)],
               budget="2", pending_only=True)
     assert [(jid_of(j), j["attempts"]) for j in out["queue"]] == \
-        [(40000001, 2), (40000002, 3), (40000003, 0)]
+        [(40000002, 3), (40000003, 0), (40000001, 2)]
     assert limiter.slept == [30, 50]
     assert len(out["urls"]) == 3 and all("40000001" in u for u in out["urls"])
     assert "1 tried and deferred" in out["log"] and "2 queued untouched" in out["log"]
     assert "1.3 of 2 min budget used" in out["log"]
+
+
+def test_consecutive_blocked_runs_try_different_jobs(run, limiter):
+    """Tried jobs go to the back of the queue, so the next run starts on untried ones."""
+    queue, tried = [queued(n, 1) for n in (1, 2, 3)], []
+    for _ in range(3):
+        limiter._refused_wait_s = None                  # each run starts unblocked
+        out = run(lambda url: Resp(429), pending=queue, budget="0", pending_only=True)
+        tried += [re.search(r"\d{8}", u).group() for u in out["urls"]]
+        queue = out["queue"]
+    assert tried == ["40000001", "40000002", "40000003"]
+    assert [j["attempts"] for j in queue] == [2, 2, 2]
 
 
 def test_a_job_on_its_last_attempt_survives_runs_that_never_reach_it(run):
@@ -138,8 +150,8 @@ def test_seven_day_expiry_applies_to_untouched_jobs_too(run):
     edge = (datetime.now() - timedelta(days=6)).strftime("%Y-%m-%d")
     out = run(lambda url: Resp(429), budget="0", pending_only=True,
               pending=[queued(1), queued(2, 0, old), queued(3, 0, edge)])
-    assert [jid_of(j) for j in out["queue"]] == [40000001, 40000003]
-    assert out["queue"][1]["deferred"] == edge           # the clock isn't restarted
+    assert [jid_of(j) for j in out["queue"]] == [40000003, 40000001]
+    assert out["queue"][0]["deferred"] == edge           # the clock isn't restarted
 
 
 def test_the_runtime_limit_does_not_charge_attempts_either(run, monkeypatch):
@@ -164,7 +176,7 @@ def test_search_and_descriptions_share_one_budget(run, limiter):
     out = run(respond, countries=["Germany"], budget="3")
     assert limiter.slept == [30, 50, 30, 50]
     assert [jid_of(j) for j in out["checked"]] == [40000001]      # read before the stop: saved
-    assert [(jid_of(j), j["attempts"]) for j in out["queue"]] == [(40000002, 1), (40000003, 0)]
+    assert [(jid_of(j), j["attempts"]) for j in out["queue"]] == [(40000003, 0), (40000002, 1)]
     assert "2.7 of 3 min budget used" in out["log"]
 
 
