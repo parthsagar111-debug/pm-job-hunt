@@ -16,6 +16,12 @@ on:
         required: false
         default: false
         type: boolean
+      # No default here on purpose: a default is filled in on API calls too, and would
+      # hide the GLOBAL_VISA_WAIT_BUDGET_MIN repo variable from the scheduled runs.
+      wait_budget_min:
+        description: 'Minutes the run may spend waiting after LinkedIn rate limits. Blank = 10.'
+        required: false
+        type: string
 
 jobs:
   run:
@@ -61,5 +67,6 @@ jobs:
           TIME_RANGE:                  ${{ inputs.time_range || '24h' }}
           # Absent on the scheduled runs (cron-job.org sends no inputs), so they search as usual.
           PENDING_ONLY:                ${{ inputs.pending_only && 'true' || '' }}
+          WAIT_BUDGET_MIN:             ${{ inputs.wait_budget_min || vars.GLOBAL_VISA_WAIT_BUDGET_MIN || '10' }}
           PYTHONUNBUFFERED:            '1'
         run: python global_visa_hosted.py

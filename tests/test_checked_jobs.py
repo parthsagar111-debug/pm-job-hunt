@@ -81,7 +81,7 @@ def sheet(monkeypatch):
     def run(found, fetch):
         lim = core.RateLimiter()
         monkeypatch.setattr(gv, "LI_LIMITER", lim)
-        monkeypatch.setattr(gv, "collect_jobs", lambda seen: [dict(j) for j in found])
+        monkeypatch.setattr(gv, "collect_jobs", lambda seen, coverage=None: [dict(j) for j in found])
 
         def fetch_jd(jid):
             state["fetches"].append(jid)

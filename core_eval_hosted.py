@@ -38,6 +38,7 @@ if sys.platform == "win32":
     sys.stderr.reconfigure(encoding="utf-8")
 
 from datetime import datetime, timezone, timedelta
+from email.utils import parsedate_to_datetime
 from bs4 import BeautifulSoup
 from selenium import webdriver
 from selenium.webdriver.chrome.service import Service
@@ -250,6 +251,23 @@ def li_request_kind(url: str) -> str:
     return "other"
 
 
+def _retry_after_s(resp) -> float:
+    """Seconds asked for by a Retry-After header (a number or an HTTP date); 0 if the
+    header is absent, unreadable or already past."""
+    raw = str((getattr(resp, "headers", None) or {}).get("Retry-After") or "").strip()
+    if not raw:
+        return 0.0
+    if raw.isdecimal():
+        return float(raw)
+    try:
+        when = parsedate_to_datetime(raw)
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        return max(0.0, (when - datetime.now(timezone.utc)).total_seconds())
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+
+
 def _li_get_with_retry(url: str):   # -> curl_cffi/requests Response | None
     """GET any LinkedIn URL through the shared rate limiter, retrying on 429/errors.
     Returns the response, or None. Every LinkedIn call in every feed goes through
@@ -268,6 +286,16 @@ def _li_get_with_retry(url: str):   # -> curl_cffi/requests Response | None
             if r.status_code in (429, 999):
                 LI_LIMITER.penalize()
                 wait = 30 + random.uniform(0, 15) + (attempt * 20)
+                # Only feeds with a run budget honour Retry-After: without that cap a
+                # large value would put the run to sleep for as long as LinkedIn says.
+                if LI_LIMITER.run_budget_s is not None:
+                    wait = max(wait, _retry_after_s(r))
+                    if not LI_LIMITER.allow_wait(wait):
+                        if attempt == 2:
+                            LI_LIMITER.record_giveup()   # refused on all three attempts
+                        print(f"  [LinkedIn] {r.status_code} rate-limited (attempt {attempt+1}/3) — "
+                              f"{LI_LIMITER.block_reason()}. Stopping LinkedIn requests.")
+                        return None
                 print(f"  [LinkedIn] {r.status_code} rate-limited — waiting {wait:.0f}s "
                       f"(attempt {attempt+1}/3)...")
                 LI_LIMITER.record_backoff(wait)
@@ -415,6 +443,9 @@ class RateLimiter:
         # search that used up its allowance doesn't leave the JD phase none.
         self.budget_s        = LI_BACKOFF_BUDGET_S
         self._phase_backoff0 = 0.0
+        # Optional cap for the WHOLE run (set_run_budget), replacing the phase budgets.
+        self.run_budget_s: float | None = None
+        self._refused_wait_s: float | None = None   # the wait that didn't fit in it
 
     def acquire(self):
         now  = time.time()
@@ -447,6 +478,20 @@ class RateLimiter:
         """Time spent asleep waiting on a 429."""
         self.backoff_s += seconds
 
+    def set_run_budget(self, budget_s: float) -> None:
+        """One backoff allowance for the whole run, in place of the per-phase ones.
+        Checked before each wait, so the run never sleeps past it."""
+        self.run_budget_s = budget_s
+        print(f"  [rate] {budget_s/60:g} min budget for waiting on rate limits, whole run")
+
+    def allow_wait(self, seconds: float) -> bool:
+        """Whether a wait fits in what's left of the run budget. A "no" is final: it
+        stops LinkedIn requests for the rest of the run."""
+        if self.run_budget_s is None or self.backoff_s + seconds <= self.run_budget_s:
+            return True
+        self._refused_wait_s = seconds
+        return False
+
     def is_blocked(self) -> bool:
         """LinkedIn is refusing this runner, not merely pacing it.
 
@@ -454,6 +499,8 @@ class RateLimiter:
         phase that has spent more than its budget asleep on 429s, which is the
         slow version of the same thing.
         """
+        if self.run_budget_s is not None:
+            return self.hard_blocked or self._refused_wait_s is not None
         return self.hard_blocked or self.phase_backoff_s >= self.budget_s
 
     @property
@@ -471,7 +518,11 @@ class RateLimiter:
         if self.hard_blocked:
             return (f"{self.giveups} requests in a row refused after every retry — "
                     f"this runner's IP is blocked")
-        if self.phase_backoff_s >= self.budget_s:
+        if self._refused_wait_s is not None:
+            return (f"{self.backoff_s/60:.1f} min spent waiting on rate limits, and the next "
+                    f"wait ({self._refused_wait_s:.0f}s) would pass the "
+                    f"{self.run_budget_s/60:g} min budget")
+        if self.run_budget_s is None and self.phase_backoff_s >= self.budget_s:
             return (f"{self.phase_backoff_s/60:.0f} min spent waiting on 429s, past the "
                     f"{self.budget_s/60:.0f} min budget — throttled too hard to continue")
         return "not blocked"

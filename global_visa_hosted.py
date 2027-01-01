@@ -24,7 +24,9 @@ Required environment variables (set as GitHub Actions secrets):
   GLOBAL_VISA_SPREADSHEET_ID    — Google Sheet ID for this script's output
   NTFY_TOPIC                    — your ntfy topic name
 Optional:
-  TIME_RANGE                    — "week" (default) or "24h"
+  TIME_RANGE                    — "24h" (default) or "week"
+  WAIT_BUDGET_MIN               — minutes the whole run may spend waiting after
+                                  LinkedIn rate limits (default 10)
 
 Sizing, from the 2026-09-17 probe of one 24h window (see git history, branch
 probe/global-visa): 2,575 product roles worldwide → 426 JDs mentioning visa
@@ -32,6 +34,7 @@ terms → 11 YES + 6 CONDITIONAL. Runtime ~2h15m, Haiku cost $0.75 when whole
 JDs were sent; this version sends only the visa lines, so ~$0.08/run.
 """
 
+import math
 import os
 import random
 import re
@@ -69,6 +72,10 @@ TIME_RANGE     = (os.environ.get("TIME_RANGE") or "24h").strip().lower()
 # new jobs, so a normal run never gets far into the queue. With no search, the whole
 # JD budget goes to what's already queued.
 PENDING_ONLY   = (os.environ.get("PENDING_ONLY") or "").strip().lower() in ("1", "true", "yes")
+# Minutes the whole run, search and JD fetches together, may spend asleep after rate
+# limits. On 2027-01-01 a run waited 83 of its 85 minutes to read 23 JDs. Past the
+# budget it saves and exits, and the Pending JDs queue carries the rest over.
+WAIT_BUDGET_MIN = (os.environ.get("WAIT_BUDGET_MIN") or "10").strip()
 MAX_RUNTIME_S  = 5 * 3600   # GitHub's job cap is 6h — stop early and still save
 T0             = time.time()
 
@@ -136,15 +143,18 @@ def is_product_role(title: str) -> bool:
 # SEARCH
 # ─────────────────────────────────────────────
 def search(location: str, keyword: str = "Product Manager",
-           time_range: str = "24h") -> tuple[list[dict], int, int]:
-    """Returns (PM-titled jobs, listings scanned, pages). Paginates to LinkedIn's cap."""
+           time_range: str = "24h") -> tuple[list[dict], int, int, bool]:
+    """Returns (PM-titled jobs, listings scanned, pages, complete). Paginates to
+    LinkedIn's cap. complete=False means a page couldn't be fetched, so results after
+    it are missing; what was read before it is still returned."""
     q = (f"keywords={urllib.parse.quote(keyword)}&location={urllib.parse.quote(location)}"
          f"&f_TPR={_LI_TPR.get(time_range, 'r86400')}&sortBy=DD")
     r = _li_get_with_retry("https://www.linkedin.com/jobs/search/?" + q)
     if r is None:
-        return [], 0, 0
+        return [], 0, 0, False
     hits, ids = _parse_li_cards(r.text)
     pages = 1
+    complete = True
     # Was `while pages < 101`, the only feed not bounded by LI_MAX_EXTRA_PAGES. On
     # 2026-10-14 that let Canada take 49 pages and Germany 40, against a cap of 25
     # everywhere else. Two bounds now: the shared page cap, and an early exit once a
@@ -153,6 +163,7 @@ def search(location: str, keyword: str = "Product Manager",
         r = _li_get_with_retry("https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search"
                                f"?{q}&start={len(ids)}")
         if r is None:
+            complete = False
             break
         page_hits, page_ids = _parse_li_cards(r.text)
         new = page_ids - ids
@@ -163,12 +174,34 @@ def search(location: str, keyword: str = "Product Manager",
         pages += 1
         if len(new) < LI_MIN_NEW_PER_PAGE:
             break
-    return hits, len(ids), pages
+    return hits, len(ids), pages, complete
 
-def collect_jobs(seen: set[str]) -> list[dict]:
+
+# How far each country's search got.
+SEARCHED, PARTIAL, REFUSED, NOT_REACHED = "searched", "partial", "refused", "not reached"
+
+
+def coverage_lines(coverage: dict[str, str]) -> list[str]:
+    """One summary line per kind of gap in the country sweep."""
+    done  = sum(v == SEARCHED for v in coverage.values())
+    lines = [f"Countries fully searched: {done} of {len(coverage)}"]
+    for status, label in ((PARTIAL, "Only partially searched"),
+                          (REFUSED, "Tried, but no results page could be read"),
+                          (NOT_REACHED, "Never reached")):
+        names = [c for c, v in coverage.items() if v == status]
+        if names:
+            lines.append(f"{label}: {', '.join(names)}")
+    return lines
+
+
+def collect_jobs(seen: set[str], coverage: dict[str, str] | None = None) -> list[dict]:
     """One search per country (US by state if it hits the cap), keeping new product
     roles outside India/the Gulf. A role posted in several cities is kept once, with
-    the other locations appended — Anthropic's PM Growth showed up in 3 US cities."""
+    the other locations appended — Anthropic's PM Growth showed up in 3 US cities.
+
+    `coverage`, if given, is filled with how far each country's search got."""
+    coverage = {} if coverage is None else coverage
+    coverage.update({c: NOT_REACHED for c in COUNTRIES})
     collector = JobCollector(
         seen_urls=seen,
         location_ok=lambda loc: not (_INDIA.search(loc) or is_gulf_location(loc)),
@@ -177,24 +210,32 @@ def collect_jobs(seen: set[str]) -> list[dict]:
     )
 
     def run(label, location):
-        hits, scanned, pages = search(location, time_range=TIME_RANGE)
+        hits, scanned, pages, complete = search(location, time_range=TIME_RANGE)
         before = collector.counts["kept"]
         for j in hits:
             collector.add(j, label=label)
         print(f"  {label:<34} scanned {scanned:>4} / {pages:>3} pages "
               f"→ +{collector.counts['kept'] - before}"
               + ("   ⚠️ near LinkedIn's 1000 cap" if scanned >= CAP_NEAR else ""), flush=True)
-        return scanned
+        return scanned, (SEARCHED if complete else PARTIAL if pages else REFUSED)
 
     for country in COUNTRIES:
         if time.time() - T0 > MAX_RUNTIME_S * 0.5:
             print(f"  ⏱ half the runtime budget used — stopping the country sweep at {country}", flush=True)
             break
-        scanned = run(country, country)
+        if LI_LIMITER.is_blocked():
+            print(f"  ⚠️  Stopping the country sweep at {country} ({LI_LIMITER.block_reason()})", flush=True)
+            break
+        scanned, coverage[country] = run(country, country)
         if country == "United States" and scanned >= CAP_NEAR:
             print("  United States hit the cap — splitting by state", flush=True)
+            coverage[country] = SEARCHED      # the states decide it from here
             for st in US_STATES:
-                run(f"US / {st}", f"{st}, United States")
+                if LI_LIMITER.is_blocked():
+                    coverage[country] = PARTIAL
+                    break
+                if run(f"US / {st}", f"{st}, United States")[1] != SEARCHED:
+                    coverage[country] = PARTIAL
 
     # Adzuna was trialled here 2026-09-18 and removed the same day, Parth's call.
     # It added ~530 jobs a run for 16 seconds of API time, but produced zero
@@ -212,22 +253,13 @@ def collect_jobs(seen: set[str]) -> list[dict]:
 # pulled posting, a page with no description block — is a real answer and isn't
 # retried. And the queue is bounded both ways, so a posting that's gone quiet
 # can't ride along forever.
-# The JD phase gets its own backoff allowance instead of inheriting what the search
-# left. On a throttled day the search alone spends the whole 30 minutes — 16 Nov
-# 15:45, 17 Nov 05:45 and 19 Nov 10:12 all reached the JD phase with 24-39 429s
-# behind them and read 61, 31 and 13 JDs before the breaker tripped. Starting slower
-# wouldn't have avoided it: each of those runs got its first 429 in the first six
-# seconds and then sat at the 0.25 floor for the rest of the run, still refused
-# about one request in seven. That's this IP being flagged, not our pace; clean days
-# (15-16 Nov) ran at 1.0 req/s with zero 429s.
 #
-# Throttled is still mostly served, though. 19 Nov 08:35 read 313 JDs on ~26 min of
-# backoff, about 12 per minute, so an hour covers ~700 — one throttled day's finds
-# (600-650) plus some of the queue. A real block is still caught by the give-up
-# streak, which is not reset between phases.
-LI_JD_BACKOFF_BUDGET_S = 60 * 60
-
-PENDING_MAX_ATTEMPTS = 4      # deferred this many times → drop it
+# The search and the JD fetches share one wait budget (WAIT_BUDGET_MIN), so on a
+# throttled day the search can use all of it and leave every JD to the queue. A
+# pending-only run skips the search and spends the budget on the queue instead.
+# An attempt is only counted when a fetch was actually tried: on 2027-01-01 a blocked
+# run charged 121 jobs an attempt without ever requesting them.
+PENDING_MAX_ATTEMPTS = 4      # fetch tried and deferred this many times → drop it
 PENDING_MAX_AGE_DAYS = 7      # first deferred longer ago than this → drop it
 
 
@@ -272,18 +304,21 @@ def prune_pending(jobs: list[dict], today: datetime) -> tuple[list[dict], int]:
 MIN_READ_SHARE = 0.10
 
 
-def run_outcome(jd_ok: int, attempted: int, n_deferred: int, hard_blocked: bool) -> str:
+def run_outcome(jd_ok: int, attempted: int, n_deferred: int, hard_blocked: bool,
+                search_cut: bool = False) -> str:
     """"blocked" (exit 1), "partial" (throttled, queued the rest, still green) or "ok".
 
     Only a real block fails the run: LinkedIn refusing outright (the give-up streak),
     or a run that deferred work and read almost nothing. Running out of backoff
     budget on its own is not a failure — the queue exists to carry the rest over.
+    search_cut: rate limits stopped the country sweep early, so even a run with nothing
+    left to read isn't "ok".
     """
     if hard_blocked:
         return "blocked"
     if n_deferred:
         return "blocked" if jd_ok < MIN_READ_SHARE * attempted else "partial"
-    return "ok"
+    return "partial" if search_cut else "ok"
 
 
 def skip_checked(jobs: list[dict], checked: set[str]) -> tuple[list[dict], int]:
@@ -299,11 +334,27 @@ def skip_checked(jobs: list[dict], checked: set[str]) -> tuple[list[dict], int]:
     return keep, len(skipped)
 
 
-def defer(job: dict, today: datetime) -> dict:
+def queue_untouched(job: dict, today: datetime) -> dict:
+    """Queue a job this run never tried to fetch. Its attempt count stays as it was;
+    the first-deferred date still starts the PENDING_MAX_AGE_DAYS clock."""
     if not job.get("deferred"):
         job["deferred"] = today.strftime("%Y-%m-%d")
-    job["attempts"] = job.get("attempts", 0) + 1
+    job["attempts"] = job.get("attempts", 0)
     return job
+
+
+def defer(job: dict, today: datetime) -> dict:
+    """Queue a job whose JD fetch was tried and refused: that costs one attempt."""
+    queue_untouched(job, today)["attempts"] += 1
+    return job
+
+
+def wait_budget_s(minutes: str) -> float:
+    """WAIT_BUDGET_MIN in seconds. Raises ValueError unless it's a number ≥ 0."""
+    value = float(minutes)
+    if not (math.isfinite(value) and value >= 0):
+        raise ValueError(minutes)
+    return value * 60
 
 # JD fetch lives in core as fetch_jd_guest() — all three feeds share it now.
 
@@ -404,6 +455,11 @@ def main() -> None:
     if TIME_RANGE not in ("24h", "week"):
         print(f"  ERROR: TIME_RANGE must be '24h' or 'week', got {TIME_RANGE!r}. Exiting.")
         sys.exit(1)
+    try:
+        budget_s = wait_budget_s(WAIT_BUDGET_MIN)
+    except ValueError:
+        print(f"  ERROR: WAIT_BUDGET_MIN must be a number of minutes, 0 or more, got {WAIT_BUDGET_MIN!r}. Exiting.")
+        sys.exit(1)
     if not SPREADSHEET_ID:
         print("  ERROR: GLOBAL_VISA_SPREADSHEET_ID env var not set. Exiting.")
         sys.exit(1)
@@ -417,6 +473,7 @@ def main() -> None:
     # retarget() also lowers the ceiling, the limiter could no longer recover past 0.5.
     if TIME_RANGE == "week":
         LI_LIMITER.retarget(LI_SWEEP_RATE)
+    LI_LIMITER.set_run_budget(budget_s)
 
     try:
         # Both tabs: a job already logged as "no sponsorship" shouldn't be
@@ -444,6 +501,7 @@ def main() -> None:
         print(f"  [sheets] Warning: couldn't read the {TAB_CHECKED} tab ({e}) — continuing without it")
         checked = set()
 
+    coverage: dict[str, str] = {}      # stays empty when there is no search
     if PENDING_ONLY:
         print("\n  [1/2] PENDING_ONLY — skipping the country search; working the queue only")
         if not pending:
@@ -453,7 +511,7 @@ def main() -> None:
         found = []
     else:
         print("\n  [1/2] Searching LinkedIn per country...")
-        found = collect_jobs(seen)
+        found = collect_jobs(seen, coverage)
         print(f"\n  {len(found)} new product role(s) after {(time.time()-T0)/60:.0f} min of searching")
     jobs = merge_pending(found, pending, seen)
     n_from_queue = len(jobs) - len(found)
@@ -466,21 +524,21 @@ def main() -> None:
               f"already read (no visa mention)")
 
     print("\n  [2/2] Fetching JDs and checking visa support...")
-    LI_LIMITER.start_phase(LI_JD_BACKOFF_BUDGET_S, "JD phase")
     keepers, rejected, counts = [], [], Counter()
     registry = SponsorRegistry()
     today    = datetime.now()
-    deferred: list[dict] = []
+    deferred:  list[dict] = []    # fetch tried and refused → costs an attempt
+    untouched: list[dict] = []    # never tried → attempt count unchanged
     silent:   list[dict] = []     # read OK, no visa terms → Checked Jobs
     jd_ok = jd_fail = 0
     for i, job in enumerate(jobs, 1):
         if time.time() - T0 > MAX_RUNTIME_S:
-            deferred.extend(defer(j, today) for j in jobs[i-1:])
+            untouched = [queue_untouched(j, today) for j in jobs[i-1:]]
             print(f"  ⏱ runtime limit reached at {i}/{len(jobs)} — saving what's done; "
                   f"the other {len(jobs) - i + 1} go on the Pending JDs queue.", flush=True)
             break
         if LI_LIMITER.is_blocked():
-            deferred.extend(defer(j, today) for j in jobs[i-1:])
+            untouched = [queue_untouched(j, today) for j in jobs[i-1:]]
             print(f"  ⚠️  Stopping JD fetches at {i}/{len(jobs)} ({LI_LIMITER.block_reason()}); "
                   f"the other {len(jobs) - i + 1} go on the Pending JDs queue.", flush=True)
             break
@@ -540,10 +598,16 @@ def main() -> None:
     print(f"  Sponsor registers: {n_licensed} job(s) at a licensed UK/NL sponsor, "
           f"{counts['licensed sponsor, JD silent']} of them with a JD that never mentions visas"
           + (f" | {'; '.join(registry.errors)}" if registry.errors else ""))
-    print(f"  JDs: {jd_ok} fetched, {jd_fail} failed, {len(deferred)} deferred  |  "
+    print(f"  JDs: {jd_ok} fetched, {jd_fail} failed  |  "
           f"visa lines found: {sum(counts[k] for k in ('YES','CONDITIONAL','NO','ERROR'))}  |  "
           f"YES {counts['YES']}  CONDITIONAL {counts['CONDITIONAL']}  NO {counts['NO']}  "
           f"ERROR {counts['ERROR']}")
+    print(f"  Not read: {len(deferred)} tried and deferred (one attempt used each), "
+          f"{len(untouched)} queued untouched")
+    print(f"  Waiting on rate limits: {LI_LIMITER.backoff_s/60:.1f} of {budget_s/60:g} min budget used"
+          + (f" — stopped early: {LI_LIMITER.block_reason()}" if LI_LIMITER.is_blocked() else ""))
+    for line in coverage_lines(coverage) if coverage else ():
+        print(f"  {line}")
     print_token_report(jd_ok)
 
     n_new, n_no = ((0, 0) if not (keepers or rejected)
@@ -557,22 +621,24 @@ def main() -> None:
                   f"their descriptions will be downloaded again next time")
 
     # Rewrite the queue: everything loaded from it was either handled above or is in
-    # `deferred` again with attempts+1. Skipped entirely when there was no queue and
+    # `deferred` (attempts+1) or `untouched` (attempts unchanged). Skipped entirely when there was no queue and
     # nothing to add, so a healthy run costs no extra Sheets writes.
-    queue, n_dropped = prune_pending(deferred, today)
+    queue, n_dropped = prune_pending(deferred + untouched, today)
     if n_dropped:
-        print(f"  Pending JDs: dropped {n_dropped} job(s) deferred {PENDING_MAX_ATTEMPTS}+ times "
-              f"or for over {PENDING_MAX_AGE_DAYS} days")
+        print(f"  Pending JDs: dropped {n_dropped} job(s) tried {PENDING_MAX_ATTEMPTS}+ times "
+              f"or queued for over {PENDING_MAX_AGE_DAYS} days")
     if pending or queue:
         try:
             n_q = save_pending_jobs(SPREADSHEET_ID, queue, replace=pending_loaded)
             print(f"  Pending JDs: {n_q} job(s) queued for the next run")
         except Exception as e:
             print(f"  [sheets] ERROR: couldn't save the Pending JDs queue ({e}) — "
-                  f"{len(queue)} deferred job(s) will be lost")
+                  f"{len(queue)} queued job(s) will be lost")
 
-    outcome = run_outcome(jd_ok, jd_ok + jd_fail + len(deferred), len(deferred),
-                          LI_LIMITER.hard_blocked)
+    n_unread = len(deferred) + len(untouched)
+    outcome = run_outcome(jd_ok, jd_ok + jd_fail + n_unread, n_unread, LI_LIMITER.hard_blocked,
+                          search_cut=LI_LIMITER.is_blocked()
+                          and any(v != SEARCHED for v in coverage.values()))
     n_yes  = sum(1 for j in keepers if j["visa_verdict"] == "YES")
     n_cond = len(keepers) - n_yes
     if outcome == "blocked":
