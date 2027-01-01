@@ -241,6 +241,15 @@ _LI_TPR = {
     "week": "r604800",
 }
 
+def li_request_kind(url: str) -> str:
+    """"description" for a job page / JD endpoint, "search" for a results page."""
+    if "/jobPosting/" in url or "/jobs/view/" in url:
+        return "description"
+    if "search" in url:
+        return "search"
+    return "other"
+
+
 def _li_get_with_retry(url: str):   # -> curl_cffi/requests Response | None
     """GET any LinkedIn URL through the shared rate limiter, retrying on 429/errors.
     Returns the response, or None. Every LinkedIn call in every feed goes through
@@ -253,6 +262,7 @@ def _li_get_with_retry(url: str):   # -> curl_cffi/requests Response | None
     for attempt in range(3):
         try:
             LI_LIMITER.acquire()
+            LI_LIMITER.by_kind[li_request_kind(url)] += 1
             r = _LI_GET(url, headers=HEADERS, timeout=15)
             # 999 is LinkedIn's own "go away" status, not a standard HTTP code.
             if r.status_code in (429, 999):
@@ -398,6 +408,8 @@ class RateLimiter:
         self.blocks   = 0
         self._clean   = 0
         self.giveups  = 0      # consecutive requests refused after all three attempts
+        # Every HTTP attempt, retries included, by what it was for (li_request_kind).
+        self.by_kind  = Counter()
         self.backoff_s = 0.0   # cumulative seconds slept waiting on 429s
         # The backoff budget is per PHASE: start_phase() moves the baseline, so a
         # search that used up its allowance doesn't leave the JD phase none.

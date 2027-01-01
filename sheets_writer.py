@@ -282,6 +282,73 @@ def save_pending_jobs(spreadsheet_id: str, jobs: list[dict], replace: bool = Tru
     return len(rows)
 
 
+# ─────────────────────────────────────────────
+# CHECKED JOBS — Global Visa: descriptions already read that say nothing about visas
+# ─────────────────────────────────────────────
+# Listings and No Sponsorship only hold jobs whose JD mentioned a visa term (plus
+# licensed sponsors with a silent JD), so a silent JD was downloaded again whenever a
+# later run's search returned it: overlapping 24h runs, week catch-ups. This tab
+# remembers them by LinkedIn job ID so the download is skipped. Only successful reads
+# go here; a throttled or failed fetch is never recorded, so it stays retryable.
+#
+# Rows are appended oldest-first, and rows older than CHECKED_KEEP_DAYS are trimmed
+# from the top: no search window reaches back that far (week = 7 days, the pending
+# queue drops jobs after 7), so older IDs can't come up again.
+TAB_CHECKED       = "Checked Jobs"
+HEADERS_CHECKED   = ["Checked", "Job ID", "Result", "Title", "Company", "Location", "URL"]
+CHECKED_NO_VISA   = "No visa mention"
+CHECKED_KEEP_DAYS = 30
+
+
+def li_job_id(job: dict) -> str:
+    """The numeric LinkedIn job ID from a job dict's job_id ("li_<id>") or URL; "" if none."""
+    for field in ("job_id", "url"):
+        m = re.search(r"(\d{8,})", str(job.get(field, "")))
+        if m:
+            return m.group(1)
+    return ""
+
+
+def load_checked_job_ids(spreadsheet_id: str) -> set[str]:
+    """Job IDs on the Checked Jobs tab (empty set if the tab doesn't exist yet).
+    Raises on a Sheets failure so the caller can carry on without the record."""
+    sh = _with_retry(_get_client().open_by_key, spreadsheet_id)
+    try:
+        ws = sh.worksheet(TAB_CHECKED)
+    except gspread.WorksheetNotFound:
+        return set()
+    col = HEADERS_CHECKED.index("Job ID") + 1
+    return {v.strip() for v in _with_retry(ws.col_values, col)[1:] if v.strip()}
+
+
+def save_checked_jobs(spreadsheet_id: str, jobs: list[dict], today: datetime) -> int:
+    """Append silent-JD jobs as "No visa mention", then trim rows past the retention
+    window. Returns rows appended."""
+    rows = [[today.strftime("%Y-%m-%d"), li_job_id(j), CHECKED_NO_VISA, j.get("title", ""),
+             j.get("company", ""), j.get("location", ""), _clean_url(j.get("url", ""))]
+            for j in jobs if li_job_id(j)]
+    sh = _with_retry(_get_client().open_by_key, spreadsheet_id)
+    try:
+        ws = sh.worksheet(TAB_CHECKED)
+    except gspread.WorksheetNotFound:
+        if not rows:
+            return 0
+        ws = _ensure_tab(sh, TAB_CHECKED, HEADERS_CHECKED)
+    if rows:
+        _with_retry(ws.append_rows, rows, value_input_option="RAW")
+    cutoff = (today - timedelta(days=CHECKED_KEEP_DAYS)).strftime("%Y-%m-%d")
+    n_old = 0
+    for d in _with_retry(ws.col_values, 1)[1:]:
+        if d and d < cutoff:
+            n_old += 1
+        else:
+            break
+    if n_old:
+        _with_retry(ws.delete_rows, 2, n_old + 1)
+        print(f"  [sheets] {TAB_CHECKED}: trimmed {n_old} row(s) older than {CHECKED_KEEP_DAYS} days")
+    return len(rows)
+
+
 ROW_HEIGHT_PX = 21   # Sheets' default single-line row height
 
 def _compact_rows(sh: gspread.Spreadsheet, worksheets: list) -> None:
