@@ -49,6 +49,24 @@ variable. A queued job loses one of its 4 attempts only when its description was
 actually requested; any job still unread after 7 days is dropped. The log lists the
 countries that were partially searched or never reached.
 
+**Running it on your own laptop:** LinkedIn refuses far more requests from GitHub's
+machines than from a home connection. Start a run with `run_on` set to `laptop` and
+GitHub sends the job to a self-hosted runner on your machine; the logins, sheet and
+notifications work the same. Leaving it out runs on GitHub, so cron triggers are
+unaffected.
+
+1. **First, because this repo is public:** Settings → Actions → General → fork pull
+   request workflows → **Require approval for all external contributors**. Otherwise a
+   stranger's pull request could run code on your laptop. Never approve a run from
+   someone you don't know.
+2. Settings → Actions → Runners → **New self-hosted runner** → Linux, x64. Run the
+   commands it shows in `~/actions-runner`, and add the label `home` when asked.
+3. Start it only when you want a run: `cd ~/actions-runner && ./run.sh`. Stop it with
+   Ctrl+C afterwards. Don't install it as a service.
+
+A laptop run waits while the runner is off, and GitHub cancels it after 24 hours. Don't
+let a laptop run overlap a GitHub one: both rewrite the **Pending JDs** tab.
+
 A 24h sweep takes ~40 min: ~1,700 LinkedIn requests at the ~1 req/s ceiling.
 
 **Freelance Eval** is not limited to PM: it is open to any role and judges
