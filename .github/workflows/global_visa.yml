@@ -16,6 +16,14 @@ on:
         required: false
         default: false
         type: boolean
+      run_on:
+        description: 'Where to run. laptop needs the self-hosted runner started first (see README_HOSTED.md).'
+        required: false
+        default: github
+        type: choice
+        options:
+          - github
+          - laptop
       # No default here on purpose: a default is filled in on API calls too, and would
       # hide the GLOBAL_VISA_WAIT_BUDGET_MIN repo variable from the scheduled runs.
       wait_budget_min:
@@ -35,15 +43,29 @@ jobs:
     # 26.04 mid-day and every PM Eval run began failing: the Chrome install step used
     # apt-key, which 26.04 no longer ships. A moving label means an image migration can
     # break a working feed without a commit. Revisit before 24.04 leaves support.
-    runs-on: ubuntu-24.04
+    #
+    # laptop: LinkedIn throttles GitHub's addresses far harder than a home connection
+    # (2027-01-02: 11 of 15 requests refused on GitHub, 0 of 12 from home).
+    runs-on: ${{ inputs.run_on == 'laptop' && fromJSON('["self-hosted","home"]') || 'ubuntu-24.04' }}
     timeout-minutes: 350   # a full sweep took ~2h15m in the probe; the script stops itself at 5h
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false   # nothing here pushes; keep the token off the laptop's disk
 
       - uses: actions/setup-python@v5
+        if: runner.environment == 'github-hosted'
         with:
           python-version: '3.11'
+
+      # setup-python only has builds for Ubuntu LTS releases, so the laptop uses its own
+      # Python, in a throwaway venv (RUNNER_TEMP is emptied for each job).
+      - name: Set up Python (laptop)
+        if: runner.environment == 'self-hosted'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
 
       - name: Install Python dependencies
         run: pip install -r requirements_hosted.txt
