@@ -439,7 +439,7 @@ def display_fields(ev: dict) -> dict:
 # ─────────────────────────────────────────────
 # MAIN
 # ─────────────────────────────────────────────
-MIN_READ_SHARE = 0.10   # same rule as Global Visa: below this share of JDs read, call it blocked
+MIN_READ_SHARE = 0.10   # below this share of JDs read, call the run blocked
 # Consecutive jobs whose classification failed all 3 attempts. One is a bad reply;
 # this many in a row is the API refusing us (2026-11-26: credit balance ran out
 # mid-check). Each failure costs ~24s of retry sleeps, so stop instead of grinding.
