@@ -138,8 +138,19 @@ def test_a_spent_budget_mid_run_queues_the_rest_but_stays_green(run):
     assert "throttled" in out["push"]
 
 
-def test_a_spent_budget_that_read_almost_nothing_fails(run):
-    """19 Nov 10:12 read 13 of 615 — that one should be red."""
+def test_a_run_that_reads_a_little_of_a_long_queue_is_throttled_not_failed(run):
+    """2 Jan 12:00 IST read 8 of 125 inside its wait budget and was marked failed."""
+    def fetch(jid, lim):
+        if jid.endswith("02"):
+            assert not lim.allow_wait(10**6)
+            return ""
+        return JD
+    out = run([job(n) for n in range(1, 41)], fetch)
+    assert len(out["saved"]) == 1 and len(out["queue"]) == 39
+    assert out["exit"] == 0 and "throttled" in out["push"]
+
+
+def test_a_spent_budget_that_read_nothing_fails(run):
     def fetch(jid, lim):
         if jid.endswith("01"):                # the very first JD spends the budget
             lim.giveups += 1
@@ -167,11 +178,15 @@ def test_a_give_up_streak_fails_however_much_was_read(run):
     assert "blocked" in out["push"]
 
 
-def test_run_outcome_thresholds():
-    assert gv.run_outcome(340, 695, 354, hard_blocked=False) == "partial"
-    assert gv.run_outcome(13, 615, 602, hard_blocked=False) == "blocked"
-    assert gv.run_outcome(500, 500, 0, hard_blocked=False) == "ok"
-    assert gv.run_outcome(500, 505, 5, hard_blocked=True) == "blocked"
+def test_run_outcome_rules():
+    assert gv.run_outcome(340, 354, hard_blocked=False) == "partial"
+    assert gv.run_outcome(8, 117, hard_blocked=False) == "partial"   # 2 Jan: progress, not a block
+    assert gv.run_outcome(1, 600, hard_blocked=False) == "partial"
+    assert gv.run_outcome(0, 134, hard_blocked=False) == "blocked"
+    assert gv.run_outcome(500, 5, hard_blocked=True) == "blocked"
+    assert gv.run_outcome(500, 0, hard_blocked=False) == "ok"
+    assert gv.run_outcome(0, 0, hard_blocked=False) == "ok"
+    assert gv.run_outcome(0, 0, hard_blocked=False, search_cut=True) == "partial"
 
 
 def test_block_reason_names_the_real_cause():

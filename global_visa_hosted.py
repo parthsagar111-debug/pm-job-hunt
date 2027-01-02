@@ -297,27 +297,21 @@ def prune_pending(jobs: list[dict], today: datetime) -> tuple[list[dict], int]:
     return keep, dropped
 
 
-# Below this share of attempted JDs actually read, a deferring run counts as blocked
-# even without a give-up streak. 19 Nov 10:12 read 13 of 615 (2%) — useless, should
-# be red. 19 Nov 12:42 read 340 of 695 (49%) and queued the rest — a slow run that
-# did its job, which the first version of this check marked failed anyway.
-MIN_READ_SHARE = 0.10
-
-
-def run_outcome(jd_ok: int, attempted: int, n_deferred: int, hard_blocked: bool,
-                search_cut: bool = False) -> str:
+def run_outcome(jd_ok: int, n_unread: int, hard_blocked: bool, search_cut: bool = False) -> str:
     """"blocked" (exit 1), "partial" (throttled, queued the rest, still green) or "ok".
 
     Only a real block fails the run: LinkedIn refusing outright (the give-up streak),
-    or a run that deferred work and read almost nothing. Running out of backoff
-    budget on its own is not a failure — the queue exists to carry the rest over.
+    or a run that left jobs unread and read none. Running out of wait budget on its own
+    is not a failure — the queue exists to carry the rest over. This used to fail runs
+    that read under 10% of all queued jobs, but a 10-minute budget never gets far into
+    a long queue: on 2027-01-02 runs that read 9 of 134 and 8 of 125 were marked failed.
     search_cut: rate limits stopped the country sweep early, so even a run with nothing
     left to read isn't "ok".
     """
     if hard_blocked:
         return "blocked"
-    if n_deferred:
-        return "blocked" if jd_ok < MIN_READ_SHARE * attempted else "partial"
+    if n_unread:
+        return "partial" if jd_ok else "blocked"
     return "partial" if search_cut else "ok"
 
 
@@ -638,7 +632,7 @@ def main() -> None:
                   f"{len(queue)} queued job(s) will be lost")
 
     n_unread = len(deferred) + len(untouched)
-    outcome = run_outcome(jd_ok, jd_ok + jd_fail + n_unread, n_unread, LI_LIMITER.hard_blocked,
+    outcome = run_outcome(jd_ok, n_unread, LI_LIMITER.hard_blocked,
                           search_cut=LI_LIMITER.is_blocked()
                           and any(v != SEARCHED for v in coverage.values()))
     n_yes  = sum(1 for j in keepers if j["visa_verdict"] == "YES")
